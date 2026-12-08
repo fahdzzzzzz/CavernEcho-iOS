@@ -331,6 +331,12 @@ static NSString *EchoTime(float s) {
 
 #pragma mark - نافذة شفافة تمرر اللمس لديسكورد
 
+// بعض التطبيقات عربية فتنعكس الواجهة (التبويبات والأزرار والسلايدرات). نثبّتها يسار → يمين.
+static void echo_force_ltr(UIView *v) {
+    v.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight;
+    for (UIView *sub in v.subviews) echo_force_ltr(sub);
+}
+
 @interface EchoWindow : UIWindow
 @end
 
@@ -2139,11 +2145,34 @@ static void my_setSampleDelegate(id me, SEL sel, id delegate, dispatch_queue_t q
     orig_setSampleDelegate(me, sel, delegate, queue);
 }
 
+static void (*orig_startRunning)(id, SEL);
+
+// بعض التطبيقات (مثل شات الفيديو) تحدد الـ delegate قبل ما يتحمل التويك أو قبل بدء الجلسة،
+// فنمر على المخرجات الموجودة ونركّب الربط عليها.
+static void echo_cam_hook_session(AVCaptureSession *session) {
+    for (AVCaptureOutput *o in session.outputs) {
+        if (![o isKindOfClass:AVCaptureVideoDataOutput.class]) continue;
+        id d = ((AVCaptureVideoDataOutput *)o).sampleBufferDelegate;
+        if (d) echo_cam_hook_class(object_getClass(d));
+    }
+}
+
+static void my_startRunning(id me, SEL sel) {
+    echo_cam_hook_session((AVCaptureSession *)me);
+    orig_startRunning(me, sel);
+}
+
 static void echo_cam_install(void) {
     Method m = class_getInstanceMethod(AVCaptureVideoDataOutput.class, @selector(setSampleBufferDelegate:queue:));
-    if (!m) return;
-    orig_setSampleDelegate = (void (*)(id, SEL, id, dispatch_queue_t))method_getImplementation(m);
-    method_setImplementation(m, (IMP)my_setSampleDelegate);
+    if (m) {
+        orig_setSampleDelegate = (void (*)(id, SEL, id, dispatch_queue_t))method_getImplementation(m);
+        method_setImplementation(m, (IMP)my_setSampleDelegate);
+    }
+    Method r = class_getInstanceMethod(AVCaptureSession.class, @selector(startRunning));
+    if (r) {
+        orig_startRunning = (void (*)(id, SEL))method_getImplementation(r);
+        method_setImplementation(r, (IMP)my_startRunning);
+    }
 }
 
 #pragma mark - الواجهة الرئيسية
@@ -3032,6 +3061,8 @@ static void echo_cam_install(void) {
     __weak EchoController *ws = self;
     vc.onPick = ^(NSURL *url, NSString *name) { [ws loadSongAtURL:url name:name cleanup:YES]; };
     vc.modalPresentationStyle = UIModalPresentationFullScreen;
+    [vc loadViewIfNeeded];
+    echo_force_ltr(vc.view);
     [self presentViewController:vc animated:YES completion:nil];
 }
 
@@ -3189,6 +3220,9 @@ static void echo_setup_window(void) {
     gWin.windowLevel = UIWindowLevelAlert + 100;
     gWin.backgroundColor = UIColor.clearColor;
     gWin.rootViewController = [EchoController new];
+    [gWin.rootViewController loadViewIfNeeded];
+    echo_force_ltr(gWin);
+    echo_force_ltr(gWin.rootViewController.view);
     gWin.hidden = NO;
 }
 
