@@ -2175,6 +2175,22 @@ static void echo_cam_install(void) {
     }
 }
 
+// ربط مباشر على كلاس الالتقاط نفسه (WebRTC في ميني تشات وOmeTV): نفس طريقة ملف AladMinichat.
+// نجرّب بالاسم، وبعدين نمسح الكلاسات اللي اسمها فيه CameraVideoCapturer لو التطبيق غيّر الاسم.
+static void echo_cam_hook_known(void) {
+    Class c = NSClassFromString(@"RTCCameraVideoCapturer");
+    if (c) echo_cam_hook_class(c);
+    unsigned n = 0;
+    Class *list = objc_copyClassList(&n);
+    if (!list) return;
+    for (unsigned i = 0; i < n; i++) {
+        const char *nm = class_getName(list[i]);
+        if (nm && (strstr(nm, "CameraVideoCapturer") || strstr(nm, "CameraCapturer")))
+            echo_cam_hook_class(list[i]);
+    }
+    free(list);
+}
+
 #pragma mark - الواجهة الرئيسية
 
 @interface EchoController : UIViewController <UIDocumentPickerDelegate, PHPickerViewControllerDelegate> {
@@ -3239,6 +3255,7 @@ static void echo_apply_saved(void) {
 __attribute__((constructor))
 static void echo_ui_init(void) {
     echo_cam_install();
+    echo_cam_hook_known();
     echo_apply_saved();
 
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
@@ -3247,6 +3264,10 @@ static void echo_ui_init(void) {
                      queue:[NSOperationQueue mainQueue]
                 usingBlock:^(NSNotification *n) {
         gAppReady = YES;
+        // مكتبة الكاميرا ممكن تتحمل متأخرة، فنعيد المحاولة (آمن: كل كلاس يتركب عليه مرة وحدة)
+        echo_cam_hook_known();
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ echo_cam_hook_known(); });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ echo_cam_hook_known(); });
         echo_setup_window();
         echo_monitor_sync();
     }];
