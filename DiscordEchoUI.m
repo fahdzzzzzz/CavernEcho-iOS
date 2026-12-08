@@ -2103,6 +2103,126 @@ static NSString *const kShapeNames[SHAPE_COUNT] = { @"العيون", @"الفم"
 }
 @end
 
+// ---------- معاينتك أنت ----------
+// الناس يشوفون الصورة المعالجة لأنها تروح للبث، لكن معاينتك (AVCaptureVideoPreviewLayer) تعرض الكاميرا الخام.
+// فنحط فوق المعاينة طبقة عرض (AVSampleBufferDisplayLayer) تعرض نفس الإطارات المعالجة.
+static NSHashTable *gPreviewLayers;
+static const void *kEchoOverlayKey = &kEchoOverlayKey;
+static volatile int g_data_orient = AVCaptureVideoOrientationLandscapeRight;
+static volatile int g_data_mirror = 0;
+static volatile int g_data_front = 0;
+static volatile int g_prev_on = 0;
+static volatile int g_geo_key = -1;
+
+static int echo_orient_angle(int o) {
+    switch (o) {
+        case AVCaptureVideoOrientationPortrait: return 90;
+        case AVCaptureVideoOrientationLandscapeLeft: return 180;
+        case AVCaptureVideoOrientationPortraitUpsideDown: return 270;
+        default: return 0; // LandscapeRight = اتجاه الحساس الأصلي
+    }
+}
+
+// تشتغل على الخيط الرئيسي
+static void echo_preview_apply(AVCaptureVideoPreviewLayer *pl) {
+    AVSampleBufferDisplayLayer *ov = objc_getAssociatedObject(pl, kEchoOverlayKey);
+    if (!ov) return;
+    AVCaptureConnection *pc = pl.connection;
+    int pOrient = (pc && pc.isVideoOrientationSupported) ? (int)pc.videoOrientation : (int)AVCaptureVideoOrientationPortrait;
+    BOOL pMirror = pc ? (pc.isVideoMirroringSupported && pc.isVideoMirrored) : (g_data_front != 0);
+    int rel = ((echo_orient_angle(pOrient) - echo_orient_angle(g_data_orient)) % 360 + 360) % 360;
+    BOOL mirror = pMirror != (g_data_mirror != 0);
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    CGRect b = pl.bounds;
+    BOOL swap = (rel == 90 || rel == 270);
+    ov.bounds = swap ? CGRectMake(0, 0, b.size.height, b.size.width) : CGRectMake(0, 0, b.size.width, b.size.height);
+    ov.position = CGPointMake(b.size.width / 2, b.size.height / 2);
+    ov.videoGravity = pl.videoGravity;
+    CATransform3D t = CATransform3DMakeRotation((CGFloat)rel * M_PI / 180.0, 0, 0, 1);
+    if (mirror) t = CATransform3DConcat(t, CATransform3DMakeScale(-1, 1, 1));
+    ov.transform = t;
+    ov.hidden = !g_prev_on;
+    [CATransaction commit];
+}
+
+static void echo_preview_register(AVCaptureVideoPreviewLayer *pl) {
+    if (!pl) return;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ gPreviewLayers = [NSHashTable weakObjectsHashTable]; });
+    if (!objc_getAssociatedObject(pl, kEchoOverlayKey)) {
+        AVSampleBufferDisplayLayer *ov = [AVSampleBufferDisplayLayer layer];
+        ov.hidden = YES;
+        ov.opaque = YES;
+        ov.zPosition = 1000;
+        objc_setAssociatedObject(pl, kEchoOverlayKey, ov, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [pl addSublayer:ov];
+        @synchronized (gPreviewLayers) { [gPreviewLayers addObject:pl]; }
+    }
+    echo_preview_apply(pl);
+}
+
+static void (*orig_pl_layout)(id, SEL);
+static void my_pl_layout(id me, SEL sel) {
+    orig_pl_layout(me, sel);
+    echo_preview_register((AVCaptureVideoPreviewLayer *)me);
+}
+
+static void (*orig_pl_setSession)(id, SEL, AVCaptureSession *);
+static void my_pl_setSession(id me, SEL sel, AVCaptureSession *session) {
+    orig_pl_setSession(me, sel, session);
+    if ([NSThread isMainThread]) echo_preview_register((AVCaptureVideoPreviewLayer *)me);
+}
+
+static void echo_preview_install(void) {
+    Class cls = AVCaptureVideoPreviewLayer.class;
+    Method m = class_getInstanceMethod(cls, @selector(layoutSublayers));
+    if (m) {
+        orig_pl_layout = (void (*)(id, SEL))method_getImplementation(m);
+        class_replaceMethod(cls, @selector(layoutSublayers), (IMP)my_pl_layout, method_getTypeEncoding(m));
+    }
+    Method s = class_getInstanceMethod(cls, @selector(setSession:));
+    if (s) {
+        orig_pl_setSession = (void (*)(id, SEL, AVCaptureSession *))method_getImplementation(s);
+        class_replaceMethod(cls, @selector(setSession:), (IMP)my_pl_setSession, method_getTypeEncoding(s));
+    }
+}
+
+// تنادى من خيط الكاميرا: sb = الإطار المعالج، أو NULL إذا ما فيه معالجة (نرجّع المعاينة الأصلية)
+static void echo_preview_feed(CMSampleBufferRef sb, AVCaptureConnection *conn) {
+    if (!gPreviewLayers) return;
+    int on = sb != NULL;
+    if (conn) {
+        g_data_orient = conn.isVideoOrientationSupported ? (int)conn.videoOrientation : (int)AVCaptureVideoOrientationLandscapeRight;
+        g_data_mirror = (conn.isVideoMirroringSupported && conn.isVideoMirrored) ? 1 : 0;
+        AVCaptureInputPort *port = conn.inputPorts.firstObject;
+        g_data_front = (port && port.sourceDevicePosition == AVCaptureDevicePositionFront) ? 1 : 0;
+    }
+    NSArray *layers;
+    @synchronized (gPreviewLayers) { layers = gPreviewLayers.allObjects; }
+    if (sb) {
+        CFArrayRef att = CMSampleBufferGetSampleAttachmentsArray(sb, true);
+        if (att && CFArrayGetCount(att) > 0)
+            CFDictionarySetValue((CFMutableDictionaryRef)CFArrayGetValueAtIndex(att, 0),
+                                 kCMSampleAttachmentKey_DisplayImmediately, kCFBooleanTrue);
+        for (AVCaptureVideoPreviewLayer *pl in layers) {
+            AVSampleBufferDisplayLayer *ov = objc_getAssociatedObject(pl, kEchoOverlayKey);
+            if (!ov) continue;
+            if (ov.status == AVQueuedSampleBufferRenderingStatusFailed) [ov flush];
+            [ov enqueueSampleBuffer:sb];
+        }
+    }
+    int key = (g_data_orient << 4) | (g_data_mirror << 1) | g_data_front;
+    if (on != g_prev_on || key != g_geo_key) {
+        g_prev_on = on;
+        g_geo_key = key;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            for (AVCaptureVideoPreviewLayer *pl in layers) echo_preview_apply(pl);
+        });
+    }
+}
+
 typedef void (*EchoFrameIMP)(id, SEL, AVCaptureOutput *, CMSampleBufferRef, AVCaptureConnection *);
 
 static void echo_cam_hook_class(Class cls) {
@@ -2123,10 +2243,15 @@ static void echo_cam_hook_class(Class cls) {
             if (![output isKindOfClass:AVCaptureVideoDataOutput.class]) { orig(me, sel, output, sb, conn); return; }
             EchoCam *cam = [EchoCam shared];
             cam.frames = cam.frames + 1;
-            if (cam.mode == CAM_LIVE && cam.filter == 0 && cam.effect == 0 && cam.liveFlip == 0 && ![cam hasShape]) { orig(me, sel, output, sb, conn); return; }
+            if (cam.mode == CAM_LIVE && cam.filter == 0 && cam.effect == 0 && cam.liveFlip == 0 && ![cam hasShape]) {
+                echo_preview_feed(NULL, conn);
+                orig(me, sel, output, sb, conn);
+                return;
+            }
             @autoreleasepool {
                 CMSampleBufferRef out = [cam copyProcessed:sb];
                 if (out) {
+                    echo_preview_feed(out, conn);
                     orig(me, sel, output, out, conn);
                     CFRelease(out);
                 }
@@ -2163,6 +2288,7 @@ static void my_startRunning(id me, SEL sel) {
 }
 
 static void echo_cam_install(void) {
+    echo_preview_install();
     Method m = class_getInstanceMethod(AVCaptureVideoDataOutput.class, @selector(setSampleBufferDelegate:queue:));
     if (m) {
         orig_setSampleDelegate = (void (*)(id, SEL, id, dispatch_queue_t))method_getImplementation(m);
