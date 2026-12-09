@@ -1225,6 +1225,18 @@ static void fx_measure(EchoFace *f) {
     f->angle = atan2(f->eyes.y - f->mouth.y, f->eyes.x - f->mouth.x) - M_PI_2;
 }
 
+static BOOL fx_fill_face(VNFaceObservation *best, CGSize size, EchoFace *out) {
+    VNFaceLandmarks2D *lm = best.landmarks;
+    if (!lm.leftEye.pointCount || !lm.rightEye.pointCount || !lm.outerLips.pointCount) return NO;
+    out->eyeA = fx_center(lm.leftEye, size);
+    out->eyeB = fx_center(lm.rightEye, size);
+    out->mouth = fx_center(lm.outerLips, size);
+    out->nContour = fx_copy(lm.faceContour, size, out->contour);
+    out->nEyeA = fx_copy(lm.leftEye, size, out->eyePtsA);
+    out->nEyeB = fx_copy(lm.rightEye, size, out->eyePtsB);
+    return YES;
+}
+
 static BOOL fx_find_face(CIImage *img, EchoFace *out) {
     VNDetectFaceLandmarksRequest *req = [[VNDetectFaceLandmarksRequest alloc] init];
     CGSize size = img.extent.size;
@@ -1237,15 +1249,44 @@ static BOOL fx_find_face(CIImage *img, EchoFace *out) {
     for (VNFaceObservation *o in req.results) {
         if (!best || o.boundingBox.size.width > best.boundingBox.size.width) best = o;
     }
-    VNFaceLandmarks2D *lm = best.landmarks;
-    if (!lm.leftEye.pointCount || !lm.rightEye.pointCount || !lm.outerLips.pointCount) return NO;
-    out->eyeA = fx_center(lm.leftEye, size);
-    out->eyeB = fx_center(lm.rightEye, size);
-    out->mouth = fx_center(lm.outerLips, size);
-    out->nContour = fx_copy(lm.faceContour, size, out->contour);
-    out->nEyeA = fx_copy(lm.leftEye, size, out->eyePtsA);
-    out->nEyeB = fx_copy(lm.rightEye, size, out->eyePtsB);
-    return YES;
+    return fx_fill_face(best, size, out);
+}
+
+// يكشف لين وجهين (الأكبر أول). كل وجه فيه ملامحه كاملة.
+static int fx_find_faces(CIImage *img, EchoFace *out, int maxFaces) {
+    VNDetectFaceLandmarksRequest *req = [[VNDetectFaceLandmarksRequest alloc] init];
+    CGSize size = img.extent.size;
+    CGFloat shrink = MIN(1.0, 480.0 / MAX(size.width, size.height));
+    CIImage *small = shrink < 1.0 ? [img imageByApplyingTransform:CGAffineTransformMakeScale(shrink, shrink)] : img;
+    VNImageRequestHandler *h = [[VNImageRequestHandler alloc] initWithCIImage:small options:@{}];
+    NSError *e = nil;
+    if (![h performRequests:@[req] error:&e]) return 0;
+    NSArray *sorted = [req.results sortedArrayUsingComparator:^NSComparisonResult(VNFaceObservation *a, VNFaceObservation *b) {
+        CGFloat wa = a.boundingBox.size.width, wb = b.boundingBox.size.width;
+        return wa > wb ? NSOrderedAscending : (wa < wb ? NSOrderedDescending : NSOrderedSame);
+    }];
+    int n = 0;
+    for (VNFaceObservation *o in sorted) {
+        if (n >= maxFaces) break;
+        if (fx_fill_face(o, size, &out[n])) n++;
+    }
+    return n;
+}
+
+// تنعيم الحركة بين الإطار السابق والحالي (نفس منطق الوجه الواحد)
+static void fx_smooth(EchoFace *found, const EchoFace *prev) {
+    CGPoint was = fx_mix(prev->eyeA, prev->eyeB, 0.5), is = fx_mix(found->eyeA, found->eyeB, 0.5);
+    CGFloat move = hypot(is.x - was.x, is.y - was.y);
+    CGFloat k = MIN(1.0, 0.3 + move / MAX(1.0, prev->eyeDist * 0.1));
+    found->eyeA = fx_mix(prev->eyeA, found->eyeA, k);
+    found->eyeB = fx_mix(prev->eyeB, found->eyeB, k);
+    found->mouth = fx_mix(prev->mouth, found->mouth, k);
+    if (found->nContour == prev->nContour)
+        for (int i = 0; i < found->nContour; i++) found->contour[i] = fx_mix(prev->contour[i], found->contour[i], k);
+    if (found->nEyeA == prev->nEyeA)
+        for (int i = 0; i < found->nEyeA; i++) found->eyePtsA[i] = fx_mix(prev->eyePtsA[i], found->eyePtsA[i], k);
+    if (found->nEyeB == prev->nEyeB)
+        for (int i = 0; i < found->nEyeB; i++) found->eyePtsB[i] = fx_mix(prev->eyePtsB[i], found->eyePtsB[i], k);
 }
 
 #pragma mark - مكياج يلتصق بالوجه
@@ -1560,6 +1601,11 @@ static NSString *const kShapeNames[SHAPE_COUNT] = { @"العيون", @"الفم"
 - (BOOL)hasShape;
 - (void)useCustomMask:(CIImage *)mask;
 - (BOOL)hasCustomMask;
+- (void)useCustomMask2:(CIImage *)mask;
+- (BOOL)hasCustomMask2;
+- (void)clearCustomMask2;
+@property (atomic) BOOL twoFaces;
+@property (atomic) BOOL swapMasks;
 - (BOOL)useSwapFaceImage:(UIImage *)image;
 - (BOOL)hasSwapFace;
 @property (atomic) int mode;
@@ -1592,6 +1638,10 @@ static NSString *const kShapeNames[SHAPE_COUNT] = { @"العيون", @"الفم"
     EchoFace _swapSourceFace;
     BOOL _haveSwapSource;
     int _shape[SHAPE_COUNT];
+    CIImage *_mask2;
+    EchoFace _slotFace[2];
+    BOOL _slotHave[2];
+    CFTimeInterval _slotTime[2];
     EchoFace _face;
     BOOL _haveFace;
     CFTimeInterval _faceTime;
@@ -1663,6 +1713,16 @@ static NSString *const kShapeNames[SHAPE_COUNT] = { @"العيون", @"الفم"
 }
 - (BOOL)hasCustomMask {
     @synchronized (self) { return _fxArt[FX_CUSTOM] != nil; }
+}
+- (void)useCustomMask2:(CIImage *)mask {
+    @synchronized (self) { _mask2 = mask; _slotHave[0] = _slotHave[1] = NO; }
+}
+- (BOOL)hasCustomMask2 {
+    @synchronized (self) { return _mask2 != nil; }
+}
+- (void)clearCustomMask2 {
+    @synchronized (self) { _mask2 = nil; _slotHave[0] = _slotHave[1] = NO; }
+    self.twoFaces = NO;
 }
 
 // لون البشرة: متوسط لون الخدين من الإطار الحالي (يتغير مع الإضاءة)
@@ -1752,10 +1812,85 @@ static NSString *const kShapeNames[SHAPE_COUNT] = { @"العيون", @"الفم"
             imageByCroppingToRect:CGRectMake(0, 0, size.width, size.height)];
 }
 
+// وضع الوجهين: قناع لكل شخص. أكبر وجهين في الكاميرا يتغطون، والباقي (لو فيه) ما يتغطى.
+- (CIImage *)applyCustomTwo:(CIImage *)img {
+    static const int kTry[4] = { 1, 6, 8, 3 };
+    int o = kTry[_searchTurn & 3];
+    int back = o == 6 ? 8 : (o == 8 ? 6 : o);
+    CIImage *up = o == 1 ? img : [img imageByApplyingOrientation:o];
+    up = [up imageByApplyingTransform:CGAffineTransformMakeTranslation(-up.extent.origin.x, -up.extent.origin.y)];
+    CFTimeInterval now = CACurrentMediaTime();
+
+    EchoFace found[2];
+    int n = fx_find_faces(up, found, 2);
+    for (int i = 0; i < n; i++) fx_measure(&found[i]);
+
+    BOOL act[2] = { _slotHave[0] && now - _slotTime[0] < 0.4, _slotHave[1] && now - _slotTime[1] < 0.4 };
+    #define FX_DIST(p, q) hypot((p).x - (q).x, (p).y - (q).y)
+    int slot[2] = { -1, -1 };
+    if (n == 2) {
+        int left = found[0].eyes.x <= found[1].eyes.x ? 0 : 1;
+        if (act[0] && act[1]) {
+            CGFloat straight = FX_DIST(found[0].eyes, _slotFace[0].eyes) + FX_DIST(found[1].eyes, _slotFace[1].eyes);
+            CGFloat crossed  = FX_DIST(found[0].eyes, _slotFace[1].eyes) + FX_DIST(found[1].eyes, _slotFace[0].eyes);
+            slot[0] = straight <= crossed ? 0 : 1;
+            slot[1] = 1 - slot[0];
+        } else if (act[0] != act[1]) {
+            int sl = act[0] ? 0 : 1;
+            int nearIdx = FX_DIST(found[0].eyes, _slotFace[sl].eyes) <= FX_DIST(found[1].eyes, _slotFace[sl].eyes) ? 0 : 1;
+            slot[nearIdx] = sl;
+            slot[1 - nearIdx] = 1 - sl;
+        } else {
+            int leftSlot = self.swapMasks ? 1 : 0;
+            slot[left] = leftSlot;
+            slot[1 - left] = 1 - leftSlot;
+        }
+    } else if (n == 1) {
+        if (act[0] && act[1])
+            slot[0] = FX_DIST(found[0].eyes, _slotFace[0].eyes) <= FX_DIST(found[0].eyes, _slotFace[1].eyes) ? 0 : 1;
+        else if (act[0] || act[1])
+            slot[0] = act[0] ? 0 : 1;
+        else
+            slot[0] = 0;
+    }
+    #undef FX_DIST
+
+    for (int i = 0; i < n; i++) {
+        int sl = slot[i];
+        EchoFace f = found[i];
+        if (act[sl]) fx_smooth(&f, &_slotFace[sl]);
+        fx_measure(&f);
+        _slotFace[sl] = f;
+        _slotHave[sl] = YES;
+        _slotTime[sl] = now;
+    }
+
+    BOOL show[2];
+    for (int sl = 0; sl < 2; sl++) show[sl] = _slotHave[sl] && now - _slotTime[sl] <= 0.15;
+    if (!show[0] && !show[1]) {
+        _slotHave[0] = _slotHave[1] = NO;
+        _searchTurn++;
+        self.faceSeen = NO;
+        // ما لقينا أي وجه: نغطي الصورة كلها عشان ما تبان ملامحكم
+        return [[CIImage imageWithColor:[CIColor colorWithRed:0.08 green:0.08 blue:0.1]]
+                imageByCroppingToRect:img.extent];
+    }
+    self.faceSeen = YES;
+
+    CIImage *result = up;
+    for (int sl = 0; sl < 2; sl++)
+        if (show[sl]) result = [self coverWithMask:(sl == 0 ? _fxArt[FX_CUSTOM] : _mask2) on:result face:_slotFace[sl]];
+    if (o != 1) result = [result imageByApplyingOrientation:back];
+    CGRect r = result.extent;
+    return [result imageByApplyingTransform:CGAffineTransformMakeTranslation(-r.origin.x, -r.origin.y)];
+}
+
 - (CIImage *)applyEffect:(CIImage *)img {
     int fx = self.effect;
     if (fx < FX_NONE || fx >= FX_COUNT) fx = FX_NONE;
     if (fx == FX_NONE && ![self hasShape]) { _haveFace = NO; self.faceSeen = NO; return img; }
+    if (fx == FX_CUSTOM && self.twoFaces && _mask2 && _fxArt[FX_CUSTOM] && ![self hasShape])
+        return [self applyCustomTwo:img];
 
     static const int kTry[4] = { 1, 6, 8, 3 };
     int o = kTry[_searchTurn & 3];
@@ -1817,6 +1952,33 @@ static NSString *const kShapeNames[SHAPE_COUNT] = { @"العيون", @"الفم"
     [f setValue:@(radius) forKey:kCIInputRadiusKey];
     [f setValue:@(scale) forKey:kCIInputScaleKey];
     return f.outputImage ? [f.outputImage imageByCroppingToRect:img.extent] : img;
+}
+
+// يغطي وجه واحد: لون البشرة + صورة القناع، داخل حدود الوجه فقط
+- (CIImage *)coverWithMask:(CIImage *)custom on:(CIImage *)img face:(EchoFace)face {
+    CGFloat d = face.eyeDist;
+    CGFloat scaleX = d / 300.0;
+    CGFloat scaleY = MAX(face.mouthDist, d * 0.75) / 300.0;
+
+    CGAffineTransform t = CGAffineTransformMakeTranslation(-500, -580);
+    t = CGAffineTransformConcat(t, CGAffineTransformMakeScale(scaleX, scaleY));
+    t = CGAffineTransformConcat(t, CGAffineTransformMakeRotation(face.angle));
+    t = CGAffineTransformConcat(t, CGAffineTransformMakeTranslation(face.eyes.x, face.eyes.y));
+
+    CIImage *warpedCustom = [[custom imageByApplyingTransform:t] imageByCroppingToRect:img.extent];
+    CIImage *coverMask = [self customFaceMaskForSize:img.extent.size face:&face];
+    // لو فشل تجهيز الغطاء ما نعرض الوجه الحقيقي
+    if (!coverMask)
+        return [[CIImage imageWithColor:[CIColor colorWithRed:0.08 green:0.08 blue:0.1]]
+                imageByCroppingToRect:img.extent];
+
+    // 1) لون البشرة  2) صورة القناع فوقه  3) الاثنين داخل حدود الوجه فقط
+    CIImage *covered = [warpedCustom imageByCompositingOverImage:[self skinCoverFor:img face:&face]];
+    return [[covered imageByApplyingFilter:@"CIBlendWithMask"
+        withInputParameters:@{
+            kCIInputBackgroundImageKey: img,
+            kCIInputMaskImageKey: coverMask
+        }] imageByCroppingToRect:img.extent];
 }
 
 - (CIImage *)effect:(int)fx on:(CIImage *)img face:(EchoFace)face {
@@ -1885,29 +2047,7 @@ static NSString *const kShapeNames[SHAPE_COUNT] = { @"العيون", @"الفم"
     if (fx == FX_CUSTOM) {
         CIImage *custom = _fxArt[FX_CUSTOM];
         if (!custom) return img;
-
-        CGFloat scaleX = d / 300.0;
-        CGFloat scaleY = MAX(face.mouthDist, d * 0.75) / 300.0;
-
-        CGAffineTransform t = CGAffineTransformMakeTranslation(-500, -580);
-        t = CGAffineTransformConcat(t, CGAffineTransformMakeScale(scaleX, scaleY));
-        t = CGAffineTransformConcat(t, CGAffineTransformMakeRotation(face.angle));
-        t = CGAffineTransformConcat(t, CGAffineTransformMakeTranslation(face.eyes.x, face.eyes.y));
-
-        CIImage *warpedCustom = [[custom imageByApplyingTransform:t] imageByCroppingToRect:img.extent];
-        CIImage *coverMask = [self customFaceMaskForSize:img.extent.size face:&face];
-        // لو فشل تجهيز الغطاء ما نعرض الوجه الحقيقي
-        if (!coverMask)
-            return [[CIImage imageWithColor:[CIColor colorWithRed:0.08 green:0.08 blue:0.1]]
-                    imageByCroppingToRect:img.extent];
-
-        // 1) لون البشرة  2) صورة القناع فوقه  3) الاثنين داخل حدود الوجه فقط
-        CIImage *covered = [warpedCustom imageByCompositingOverImage:[self skinCoverFor:img face:&face]];
-        return [[covered imageByApplyingFilter:@"CIBlendWithMask"
-            withInputParameters:@{
-                kCIInputBackgroundImageKey: img,
-                kCIInputMaskImageKey: coverMask
-            }] imageByCroppingToRect:img.extent];
+        return [self coverWithMask:custom on:img face:face];
     }
 
     if (!_fxArt[fx]) {
@@ -2353,6 +2493,7 @@ static void echo_cam_hook_known(void) {
 @property (nonatomic, strong) NSArray<UISlider *> *shapeSliders;
 @property (nonatomic, strong) NSArray<UILabel *> *shapeLabels;
 @property (nonatomic) BOOL pickingMask;
+@property (nonatomic) int pickingSlot;
 @property (nonatomic) BOOL pickingSwapFace;
 @property (nonatomic, strong) NSURL *camFile;
 @property (nonatomic) unsigned lastCamFrames;
@@ -2728,7 +2869,13 @@ static void echo_cam_hook_known(void) {
     y += ((FX_COUNT + 2) / 3) * 40 + 2;
     [tab addSubview:[self makeButton:@"✨ دمج ملامح وجه من الصور" frame:CGRectMake(16, y, w, 34) tag:0 action:@selector(camPickSwapFace)]];
     y += 40;
-    [tab addSubview:[self makeButton:@"➕ حط قناعك (من استوديو الصور)" frame:CGRectMake(16, y, w, 34) tag:0 action:@selector(camPickMask)]];
+    [tab addSubview:[self makeButton:@"➕ القناع الأول (من استوديو الصور)" frame:CGRectMake(16, y, w, 34) tag:0 action:@selector(camPickMask)]];
+    y += 40;
+    [tab addSubview:[self makeButton:@"👥 القناع الثاني (لخويك)" frame:CGRectMake(16, y, w, 34) tag:0 action:@selector(camPickMask2)]];
+    y += 40;
+    CGFloat halfW = (w - 8) / 2.0;
+    [tab addSubview:[self makeButton:@"🔁 بدّل القناعين" frame:CGRectMake(16, y, halfW, 34) tag:0 action:@selector(camSwapMasks)]];
+    [tab addSubview:[self makeButton:@"🗑 شيل الثاني" frame:CGRectMake(16 + halfW + 8, y, halfW, 34) tag:0 action:@selector(camClearMask2)]];
     y += 44;
 
     y = [self addHeader:@"🎨 فلاتر الألوان" to:tab y:y];
@@ -2814,10 +2961,32 @@ static void echo_cam_hook_known(void) {
     }
 }
 
+- (void)camPickMask2 {
+    if (![[EchoCam shared] hasCustomMask]) {
+        self.camSource.text = @"❌ اختر القناع الأول أول، وبعدين الثاني";
+        return;
+    }
+    [self camPickMask];
+    if (self.pickingMask) self.pickingSlot = 2;
+}
+
+- (void)camSwapMasks {
+    EchoCam *cam = [EchoCam shared];
+    cam.swapMasks = !cam.swapMasks;
+    self.camSource.text = cam.swapMasks ? @"🔁 القناع الأول على الوجه اللي على اليمين (كما يشوفه الطرف الثاني)"
+                                        : @"🔁 القناع الأول على الوجه اللي على اليسار (كما يشوفه الطرف الثاني)";
+}
+
+- (void)camClearMask2 {
+    [[EchoCam shared] clearCustomMask2];
+    self.camSource.text = @"تم شيل القناع الثاني. صار وجه واحد بس";
+}
+
 - (void)camPickMask {
     self.pickingSwapFace = NO;
     self.pickingCam = NO;
     self.pickingMask = YES;
+    self.pickingSlot = 1;
 
     if (@available(iOS 14.0, *)) {
         PHPickerConfiguration *cfg = [[PHPickerConfiguration alloc] init];
@@ -3022,11 +3191,23 @@ static void echo_cam_hook_known(void) {
             self.camSource.text = @"❌ ما قدرت أعالج صورة القناع";
             return;
         }
-        [[EchoCam shared] useCustomMask:[CIImage imageWithCGImage:canvas.CGImage]];
+        CIImage *maskImg = [CIImage imageWithCGImage:canvas.CGImage];
+        BOOL second = (self.pickingSlot == 2);
+        self.pickingSlot = 1;
+        if (second) {
+            [[EchoCam shared] useCustomMask2:maskImg];
+            [EchoCam shared].twoFaces = YES;
+        } else {
+            [[EchoCam shared] useCustomMask:maskImg];
+        }
         [EchoCam shared].effect = FX_CUSTOM;
         [self refreshCamButtons];
-        self.camSource.text = removedBG ? @"✅ تم تجهيز القناع وإزالة الخلفية تلقائياً" :
-                                          @"✅ تم تجهيز القناع";
+        if (second)
+            self.camSource.text = removedBG ? @"✅ القناع الثاني جاهز (بدون خلفية) · وضع الوجهين شغّال" :
+                                              @"✅ القناع الثاني جاهز · وضع الوجهين شغّال";
+        else
+            self.camSource.text = removedBG ? @"✅ تم تجهيز القناع وإزالة الخلفية تلقائياً" :
+                                              @"✅ تم تجهيز القناع";
         return;
     }
     if (video) {
