@@ -3304,7 +3304,26 @@ static void echo_cam_hook_known(void) {
     [self refreshModeButtons];
 }
 
-- (void)modeTapped:(UIButton *)b { [self applyMode:b.tag]; }
+- (void)modeTapped:(UIButton *)b {
+    if (b.tag == 7) { [self applyCreative]; return; }
+    [self applyMode:b.tag];
+}
+
+// كريتف: كهف + تكرار مبعثر (Multi-Tap) بتردد أسرع، تكرارات كثيفة تخبو ببطء
+- (void)applyCreative {
+    [self applyMode:0];
+    [self setToggle:T_CAVE on:YES];
+    [self setToggle:T_REPEAT on:YES];
+    [self setSpec:S_LEVEL to:60];
+    [self setSpec:S_RANGE to:70];
+    [self setSpec:S_CAVEAMT to:100];
+    [self setSpec:S_DAMP to:55];
+    [self setSpec:S_MOD to:50];
+    [self setSpec:S_REPAMT to:100];
+    [self setSpec:S_TAPSPEED to:55];
+    [self setSpec:S_TAPFB to:80];
+    [self setSpec:S_TAPSCAT to:100];
+}
 
 - (void)resetEcho {
     for (int i = S_LEVEL; i <= S_EQHI; i++) [self setSpec:i to:kSliders[i].def];
