@@ -85,11 +85,12 @@ void DiscordEcho_SetSilverLevel(int v) { g_sil_level = clampi(v, 0, 100); }
 
 // إعدادات الصدى الفضي الكاملة (مستقلة عن الكهف)
 enum { SV_RANGE, SV_CAVEAMT, SV_DAMP, SV_MOD, SV_REPAMT, SV_SPEED, SV_FB, SV_SCAT, SV_TAPS, SV_PRE,
-       SV_EQ0, SV_EQ1, SV_EQ2, SV_EQ3, SV_EQ4, SV_EQ5, SV_EQ6, SV_COUNT };
-static volatile int g_sv[SV_COUNT] = { 70, 100, 55, 50, 100, 55, 80, 100, 8, 0,
-                                       100, 100, 100, 100, 100, 100, 100 };
-static const int kSvMin[SV_COUNT] = { 0, 0, 0, 0, 0, 20, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0 };
-static const int kSvMax[SV_COUNT] = { 100, 100, 100, 100, 100, 300, 100, 100, 8, 300, 200, 200, 200, 200, 200, 200, 200 };
+       SV_EQ0, SV_EQ1, SV_EQ2, SV_EQ3, SV_EQ4, SV_EQ5, SV_EQ6, SV_OUT, SV_COUNT };
+// الموازن بالـ dB (من -12 إلى +12، والعادي 0). SV_OUT = مستوى الموازن من 0 إلى -24 dB.
+static volatile int g_sv[SV_COUNT] = { 70, 15, 55, 0, 100, 55, 80, 100, 8, 0,
+                                       0, 0, 0, 0, 0, 0, 0, 0 };
+static const int kSvMin[SV_COUNT] = { 0, 0, 0, 0, 0, 20, 0, 0, 1, 0, -12, -12, -12, -12, -12, -12, -12, -24 };
+static const int kSvMax[SV_COUNT] = { 100, 100, 100, 100, 100, 300, 100, 100, 8, 300, 12, 12, 12, 12, 12, 12, 12, 0 };
 void DiscordEcho_SetSilverParam(int idx, int v) {
     if (idx < 0 || idx >= SV_COUNT) return;
     g_sv[idx] = clampi(v, kSvMin[idx], kSvMax[idx]);
@@ -334,6 +335,7 @@ typedef struct {
     int taps;          // عدد التكرارات الفعالة
     float eq_a[6];     // معاملات فواصل النطاقات
     float eq_g[7];     // كسب كل نطاق
+    float outg;        // مستوى الموازن
 } SilverX;
 
 static void silver_params(EchoParams *P, SilverX *X, float rate, UInt32 chans) {
@@ -346,8 +348,8 @@ static void silver_params(EchoParams *P, SilverX *X, float rate, UInt32 chans) {
     P->wet_gain = 1.0f;   // الخرج ثابت: الشدة تتحكم بالإرسال فقط، فالذيل ما يتغير
 
     float size = 1.4f + 2.4f * r;
-    float fb = 0.84f + 0.152f * powf(r, 0.6f);
-    if (fb > 0.994f) fb = 0.994f;
+    // الكهف هنا غلاف خفيف: يخبو أسرع من التكرارات عشان الـ Multi-Tap يبقى واضح لين آخر الذيل
+    float fb = 0.80f + 0.12f * powf(r, 0.6f);
     P->cave_fb = fb;
     P->cave_wet = 3.0f * (float)g_sv[SV_CAVEAMT] / 100.0f;
     P->damp = 0.05f + 0.0085f * (float)g_sv[SV_DAMP];
@@ -382,8 +384,9 @@ static void silver_params(EchoParams *P, SilverX *X, float rate, UInt32 chans) {
         P->tapG[k] = (k < taps) ? kTapG[k] : 0.0f;
     }
     float tf = (float)g_sv[SV_FB] / 100.0f;
-    float fbk = 0.25f + 0.70f * tf + 0.03f * r;
-    if (fbk > 0.98f) fbk = 0.98f;
+    // كل النقرات ترجع للخط (انظر silver_run)، فالتكرار المبعثر يدوم مع الذيل كله
+    float fbk = 0.70f + 0.30f * tf * (0.9f + 0.2f * r);
+    if (fbk > 0.985f) fbk = 0.985f;
     P->fbk = fbk;
     P->rep_gain = 1.2f * 0.45f * (float)g_sv[SV_REPAMT] / 100.0f;
 
@@ -397,7 +400,8 @@ static void silver_params(EchoParams *P, SilverX *X, float rate, UInt32 chans) {
         if (f > fs * 0.45f) f = fs * 0.45f;
         X->eq_a[i] = 1.0f - expf(-6.2831853f * f / fs);
     }
-    for (int i = 0; i < 7; i++) X->eq_g[i] = (float)g_sv[SV_EQ0 + i] / 100.0f;
+    for (int i = 0; i < 7; i++) X->eq_g[i] = powf(10.0f, (float)g_sv[SV_EQ0 + i] / 20.0f);
+    X->outg = powf(10.0f, (float)g_sv[SV_OUT] / 20.0f);
 }
 
 static float silver_run(int idx, float in, const EchoParams *P, const SilverX *X) {
@@ -418,13 +422,10 @@ static float silver_run(int idx, float in, const EchoParams *P, const SilverX *X
             q[k] = c->line[i];
             dsum += q[k] * P->tapG[k];
         }
-        float fbs;
-        if (X->taps >= 8) fbs = 0.38f * q[4] + 0.33f * q[6] + 0.29f * q[7];
-        else {
-            int n = X->taps < 3 ? X->taps : 3;
-            fbs = 0.0f;
-            for (int j = 0; j < n; j++) fbs += q[X->taps - 1 - j] / (float)n;
-        }
+        // كل النقرات الفعالة ترجع للخط بأوزان مجموعها 1، فالتكرارات تتجدد وتتداخل بدون توقف
+        float fbs = 0.0f, wsum = 0.0f;
+        for (int k = 0; k < 8; k++) wsum += P->tapG[k];
+        if (wsum > 0.0f) for (int k = 0; k < 8; k++) fbs += q[k] * P->tapG[k] / wsum;
         c->line[p] = y + P->fbk * fbs;
         wet += dsum * P->rep_gain;
         rin = y + 0.3f * dsum;
@@ -442,7 +443,7 @@ static float silver_run(int idx, float in, const EchoParams *P, const SilverX *X
         prev = lp[i];
     }
     out += (wet - prev) * X->eq_g[6];
-    return out;
+    return out * X->outg;
 }
 
 static float echo_run(EchoCtx *c, float y, const EchoParams *P) {
