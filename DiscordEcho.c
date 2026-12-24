@@ -68,7 +68,7 @@ void DiscordEcho_SetEqHiFreq(int v) { g_eq_hi_f = clampi(v, 1500, 9000); }
 void DiscordEcho_SetEqLo(int v)   { g_eq_lo = clampi(v, 0, 200); }
 void DiscordEcho_SetEqMid(int v)  { g_eq_mid = clampi(v, 0, 200); }
 void DiscordEcho_SetEqHi(int v)   { g_eq_hi = clampi(v, 0, 200); }
-void DiscordEcho_SetMode(int v)   { g_mode = clampi(v, 0, 6); }
+void DiscordEcho_SetMode(int v)   { g_mode = clampi(v, 0, 7); }
 void DiscordEcho_SetSongEcho(int on) { g_song_echo = on ? 1 : 0; }
 void DiscordEcho_SetSongPrivate(int on) { g_song_private = on ? 1 : 0; }
 void DiscordEcho_SetMonitor(int on) { g_monitor = on ? 1 : 0; }
@@ -229,10 +229,10 @@ static void echo_params(EchoParams *P, float rate, UInt32 chans) {
         P->kind = 1;
         P->tape = (mode == 2);
     } else if (mode >= 3) {
-        static const float kSize[7] = {0, 0, 0, 0.45f, 1.2f, 2.4f, 3.2f};
-        static const float kFb[7]   = {0, 0, 0, 0.76f, 0.90f, 0.955f, 0.975f};
-        static const float kWet[7]  = {0, 0, 0, 2.2f, 2.8f, 3.0f, 3.0f};
-        P->kind = 2;
+        static const float kSize[8] = {0, 0, 0, 0.45f, 1.2f, 2.4f, 3.2f, 2.3f};
+        static const float kFb[8]   = {0, 0, 0, 0.76f, 0.90f, 0.955f, 0.975f, 0.965f};
+        static const float kWet[8]  = {0, 0, 0, 2.2f, 2.8f, 3.0f, 3.0f, 2.6f};
+        P->kind = (mode == 7) ? 3 : 2; // 7 = كريتف: ارتداد + ذيل مظلم طويل
         size = kSize[mode] * (0.8f + 0.4f * r);
         fb = kFb[mode] + (r - 0.6f) * 0.04f;
         cwet = kWet[mode];
@@ -242,6 +242,7 @@ static void echo_params(EchoParams *P, float rate, UInt32 chans) {
     P->cave_wet = cwet;
 
     float dampc = 0.05f + 0.0085f * (float)g_damp;
+    if (mode == 7) { dampc += 0.25f; if (dampc > 0.92f) dampc = 0.92f; }
     P->damp = dampc;
     for (int c = 0; c < RV_COMBS; c++) {
         int L = (int)((float)kCombBase[c] * rs * size) * (int)chans;
@@ -286,6 +287,15 @@ static void echo_params(EchoParams *P, float rate, UInt32 chans) {
         P->dD = d;
         P->d_fb = 0.25f + 0.65f * tf;
         P->d_gain = 1.0f;
+        if (mode == 7) { // كريتف: ارتداد واضح بعد ~0.44 ث مع غمق الشريط
+            size_t dc = (size_t)(0.44f * ((float)g_tap_speed / 100.0f) * rate) * chans;
+            if (dc < 1) dc = 1;
+            if (dc >= LINE_LEN) dc = LINE_LEN - 1;
+            P->dD = dc;
+            P->d_fb = 0.30f + 0.30f * tf;
+            P->d_gain = 0.75f;
+            P->tape = 1;
+        }
     }
 
     float fs = rate * ch;
@@ -330,6 +340,16 @@ static float echo_run(EchoCtx *c, float y, const EchoParams *P) {
         wet += d * P->d_gain;
         if (++p >= LINE_LEN) p = 0;
         c->pos = p;
+    } else if (P->kind == 3) {
+        size_t p = c->pos;
+        if (p >= LINE_LEN) p = 0;
+        size_t i = p >= P->dD ? p - P->dD : p + LINE_LEN - P->dD;
+        float d = c->line[i];
+        c->tape += 0.30f * (d - c->tape);
+        c->line[p] = y + P->d_fb * c->tape;
+        if (++p >= LINE_LEN) p = 0;
+        c->pos = p;
+        wet += d * P->d_gain + rv_process(&c->rv, y + 0.6f * d, P) * P->cave_wet;
     } else {
         wet += rv_process(&c->rv, y, P) * P->cave_wet;
     }
