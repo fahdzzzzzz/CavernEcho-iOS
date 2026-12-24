@@ -74,6 +74,7 @@ extern void  DiscordEcho_ResetAll(void);
 SVSET(range, 0) SVSET(caveamt, 1) SVSET(damp, 2) SVSET(mod, 3) SVSET(repamt, 4)
 SVSET(speed, 5) SVSET(fb, 6) SVSET(scat, 7) SVSET(taps, 8) SVSET(pre, 9)
 SVSET(eq0, 10) SVSET(eq1, 11) SVSET(eq2, 12) SVSET(eq3, 13) SVSET(eq4, 14) SVSET(eq5, 15) SVSET(eq6, 16)
+SVSET(out, 17)
 
 static NSString *const kModeKey  = @"DiscordEchoMode";
 static NSString *const kPitchKey = @"DiscordEchoPitch";
@@ -113,7 +114,7 @@ enum {
     S_SILVER,
     S_SV_RANGE, S_SV_CAVEAMT, S_SV_DAMP, S_SV_MOD,
     S_SV_REPAMT, S_SV_SPEED, S_SV_FB, S_SV_SCAT, S_SV_TAPS, S_SV_PRE,
-    S_SV_EQ0, S_SV_EQ1, S_SV_EQ2, S_SV_EQ3, S_SV_EQ4, S_SV_EQ5, S_SV_EQ6,
+    S_SV_EQ0, S_SV_EQ1, S_SV_EQ2, S_SV_EQ3, S_SV_EQ4, S_SV_EQ5, S_SV_EQ6, S_SV_OUT,
     S_COUNT
 };
 
@@ -138,23 +139,24 @@ static const SliderSpec kSliders[S_COUNT] = {
     [S_MONVOL]   = { @"مستوى سماعك للأغنية",   @"%",    @"DiscordEchoMonVol",  0, 200, 100, DiscordEcho_SetMonitorVolume, nil },
     [S_SELFVOL]  = { @"مستوى سماعك لصوتك",     @"%",    @"DiscordEchoSelfVol", 0, 200, 100, DiscordEcho_SetSelfMonitorVolume, nil },
     [S_SILVER]   = { @"شدة الصدى الفضي (مع المضخّم)", @"", @"DiscordEchoSilverLevel", 0, 100, 50, DiscordEcho_SetSilverLevel, @"الشدة: 0 (الذيل يكمل)" },
-    [S_SV_RANGE]   = { @"مدى الصدى (طول الذيل)",   @"",    @"DiscordEchoSvRange",   0, 100,  70, sv_set_range,   nil },
-    [S_SV_CAVEAMT] = { @"شدة الكهف",               @"",    @"DiscordEchoSvCaveAmt", 0, 100, 100, sv_set_caveamt, @"الكهف: متوقف" },
+    [S_SV_RANGE]   = { @"مدى الصدى (طول الذيل)",   @"",    @"DiscordEchoSvRange2",   0, 100,  70, sv_set_range,   nil },
+    [S_SV_CAVEAMT] = { @"شدة الكهف",               @"",    @"DiscordEchoSvCaveAmt2", 0, 100, 15, sv_set_caveamt, @"الكهف: متوقف" },
     [S_SV_DAMP]    = { @"تغميق الذيل",             @"",    @"DiscordEchoSvDamp",    0, 100,  55, sv_set_damp,    nil },
-    [S_SV_MOD]     = { @"تنعيم الموجة",            @"",    @"DiscordEchoSvMod",     0, 100,  50, sv_set_mod,     nil },
+    [S_SV_MOD]     = { @"تنعيم الموجة",            @"",    @"DiscordEchoSvMod2",     0, 100,   0, sv_set_mod,     nil },
     [S_SV_REPAMT]  = { @"شدة التكرار (Multi-Tap)", @"",    @"DiscordEchoSvRepAmt",  0, 100, 100, sv_set_repamt,  @"التكرار: متوقف" },
     [S_SV_SPEED]   = { @"تأخير التكرار (أقل = أسرع)", @"%", @"DiscordEchoSvSpeed",  20, 300,  55, sv_set_speed,   nil },
-    [S_SV_FB]      = { @"عدد التكرارات (الارتداد)", @"",   @"DiscordEchoSvFb",      0, 100,  80, sv_set_fb,      nil },
+    [S_SV_FB]      = { @"عدد التكرارات (الارتداد)", @"",   @"DiscordEchoSvFb2",      0, 100,  80, sv_set_fb,      nil },
     [S_SV_SCAT]    = { @"التبعثر",                 @"",    @"DiscordEchoSvScat",    0, 100, 100, sv_set_scat,    nil },
     [S_SV_TAPS]    = { @"عدد النقرات الفعالة (1-8)", @"",  @"DiscordEchoSvTaps",    1,   8,   8, sv_set_taps,    nil },
     [S_SV_PRE]     = { @"تأخير بداية الصدى",       @" ms", @"DiscordEchoSvPre",     0, 300,   0, sv_set_pre,     nil },
-    [S_SV_EQ0]     = { @"125 Hz",                  @"%",   @"DiscordEchoSvEq0",     0, 200, 100, sv_set_eq0,     nil },
-    [S_SV_EQ1]     = { @"250 Hz",                  @"%",   @"DiscordEchoSvEq1",     0, 200, 100, sv_set_eq1,     nil },
-    [S_SV_EQ2]     = { @"500 Hz",                  @"%",   @"DiscordEchoSvEq2",     0, 200, 100, sv_set_eq2,     nil },
-    [S_SV_EQ3]     = { @"1 kHz",                   @"%",   @"DiscordEchoSvEq3",     0, 200, 100, sv_set_eq3,     nil },
-    [S_SV_EQ4]     = { @"2 kHz",                   @"%",   @"DiscordEchoSvEq4",     0, 200, 100, sv_set_eq4,     nil },
-    [S_SV_EQ5]     = { @"4 kHz",                   @"%",   @"DiscordEchoSvEq5",     0, 200, 100, sv_set_eq5,     nil },
-    [S_SV_EQ6]     = { @"8 kHz",                   @"%",   @"DiscordEchoSvEq6",     0, 200, 100, sv_set_eq6,     nil },
+    [S_SV_EQ0]     = { @"125 Hz",                  @" dB", @"DiscordEchoSvEqDb0", -12, 12, 0, sv_set_eq0, nil },
+    [S_SV_EQ1]     = { @"250 Hz",                  @" dB", @"DiscordEchoSvEqDb1", -12, 12, 0, sv_set_eq1, nil },
+    [S_SV_EQ2]     = { @"500 Hz",                  @" dB", @"DiscordEchoSvEqDb2", -12, 12, 0, sv_set_eq2, nil },
+    [S_SV_EQ3]     = { @"1 kHz",                   @" dB", @"DiscordEchoSvEqDb3", -12, 12, 0, sv_set_eq3, nil },
+    [S_SV_EQ4]     = { @"2 kHz",                   @" dB", @"DiscordEchoSvEqDb4", -12, 12, 0, sv_set_eq4, nil },
+    [S_SV_EQ5]     = { @"4 kHz",                   @" dB", @"DiscordEchoSvEqDb5", -12, 12, 0, sv_set_eq5, nil },
+    [S_SV_EQ6]     = { @"8 kHz",                   @" dB", @"DiscordEchoSvEqDb6", -12, 12, 0, sv_set_eq6, nil },
+    [S_SV_OUT]     = { @"مستوى الموازن (Level)",   @" dB", @"DiscordEchoSvOut",     -24,   0,   0, sv_set_out,    nil },
 };
 
 typedef struct {
@@ -2877,7 +2879,8 @@ static void echo_cam_hook_known(void) {
     y = [self addSlider:S_SV_DAMP to:tabSilver y:y];
     y = [self addSlider:S_SV_MOD to:tabSilver y:y];
 
-    y = [self addHeader:@"🎚️ موازن الصدى (7 نطاقات)" to:tabSilver y:y];
+    y = [self addHeader:@"🎚️ موازن الصدى (7 نطاقات، dB)" to:tabSilver y:y];
+    y = [self addSlider:S_SV_OUT to:tabSilver y:y];
     for (int i = S_SV_EQ0; i <= S_SV_EQ6; i++) y = [self addSlider:i to:tabSilver y:y];
 
     [tabSilver addSubview:[self makeButton:@"↺ رجّع إعدادات الصدى الفضي الافتراضية"
@@ -3378,7 +3381,7 @@ static void echo_cam_hook_known(void) {
 }
 
 - (void)resetSilver {
-    for (int i = S_SILVER; i <= S_SV_EQ6; i++) [self setSpec:i to:kSliders[i].def];
+    for (int i = S_SILVER; i <= S_SV_OUT; i++) [self setSpec:i to:kSliders[i].def];
 }
 
 - (void)applyEqPreset:(NSInteger)i {
