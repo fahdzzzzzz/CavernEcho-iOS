@@ -50,6 +50,8 @@ extern void DiscordEcho_SetPitch(int v);
 extern void DiscordEcho_SetRobot(int on);
 extern void DiscordEcho_SetVoiceMute(int on);
 extern void DiscordEcho_SetMicMuteFast(int on);
+extern void DiscordEcho_SetSilver(int on);
+extern void DiscordEcho_SetSilverLevel(int v);
 extern float DiscordEcho_GetPeak(void);
 extern int   DiscordEcho_MusicLoad(float *samples, size_t count);
 extern void  DiscordEcho_MusicPlay(int play);
@@ -73,11 +75,11 @@ static NSString *const kLastURLKey = @"DiscordEchoLastBrowserURL";
 static NSString *const kLastTabKey = @"DiscordEchoLastBrowserTab";
 static NSString *const kConverterURL = @"https://yt5s.in/ar270/";
 
-static const CGFloat kPanelW = 340;
+static const CGFloat kPanelW = 360;
 static const CGFloat kPanelH = 460;
 static const CGFloat kTabTop = 56;
 
-enum { TAB_ECHO = 0, TAB_EQ, TAB_PITCH, TAB_AMP, TAB_MUSIC, TAB_CAM };
+enum { TAB_ECHO = 0, TAB_EQ, TAB_PITCH, TAB_AMP, TAB_MUSIC, TAB_CAM, TAB_SILVER };
 
 static int EchoInt(NSString *key, int def) {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
@@ -101,6 +103,7 @@ enum {
     S_REPAMT, S_TAPSPEED, S_TAPFB, S_TAPSCAT,
     S_EQLOF, S_EQHIF, S_EQLO, S_EQMID, S_EQHI,
     S_GAIN, S_MUSVOL, S_MONVOL, S_SELFVOL,
+    S_SILVER,
     S_COUNT
 };
 
@@ -124,6 +127,7 @@ static const SliderSpec kSliders[S_COUNT] = {
     [S_MUSVOL]   = { @"مستوى الأغنية",         @"%",    @"DiscordEchoMusicVol", 0, 200, 100, DiscordEcho_MusicSetVolume,  nil },
     [S_MONVOL]   = { @"مستوى سماعك للأغنية",   @"%",    @"DiscordEchoMonVol",  0, 200, 100, DiscordEcho_SetMonitorVolume, nil },
     [S_SELFVOL]  = { @"مستوى سماعك لصوتك",     @"%",    @"DiscordEchoSelfVol", 0, 200, 100, DiscordEcho_SetSelfMonitorVolume, nil },
+    [S_SILVER]   = { @"شدة الصدى الفضي (مع المضخّم)", @"", @"DiscordEchoSilverLevel", 0, 100, 50, DiscordEcho_SetSilverLevel, @"الشدة: 0 (الذيل يكمل)" },
 };
 
 typedef struct {
@@ -133,7 +137,7 @@ typedef struct {
     void (*set)(int);
 } ToggleSpec;
 
-enum { T_CAVE, T_REPEAT, T_LOOP, T_MUTE, T_SONGECHO, T_PRIVATE, T_MONITOR, T_SELFMON, T_MICMUTE, T_COUNT };
+enum { T_CAVE, T_REPEAT, T_LOOP, T_MUTE, T_SONGECHO, T_PRIVATE, T_MONITOR, T_SELFMON, T_MICMUTE, T_SILVER, T_COUNT };
 
 #pragma mark - مراقبة الصوت
 
@@ -235,6 +239,7 @@ static const ToggleSpec kToggles[T_COUNT] = {
     [T_MONITOR]  = { @"🎧 أنا أسمع الأغنية",            @"DiscordEchoMonitor",  0, echo_set_monitor },
     [T_SELFMON]  = { @"🎧 أسمع صوتي (مع الصدى)",        @"DiscordEchoSelfMon",  0, echo_set_selfmon },
     [T_MICMUTE]  = { @"🎙️ كتم صوتي (الأغنية تكمل)",         @"DiscordEchoMicMute",  0, echo_set_micmute_fast },
+    [T_SILVER]   = { @"🪩 تشغيل الصدى الفضي",           @"DiscordEchoSilver",   0, DiscordEcho_SetSilver },
 };
 
 static NSString *const kEqPresetNames[5] = { @"مسطح", @"دافئ", @"ناعم", @"صافي", @"بدون جهير" };
@@ -2633,12 +2638,13 @@ static void echo_cam_hook_known(void) {
     [self.view addSubview:panel];
     self.panel = panel;
 
-    UISegmentedControl *tabs = [[UISegmentedControl alloc] initWithItems:@[@"الصدى", @"الموازن", @"النبرة", @"المايك", @"🎵", @"📷"]];
+    UISegmentedControl *tabs = [[UISegmentedControl alloc] initWithItems:@[@"الصدى", @"الموازن", @"النبرة", @"المايك", @"🎵", @"📷", @"صدى فضي"]];
+    tabs.apportionsSegmentWidthsByContent = YES;
     tabs.frame = CGRectMake(16, 12, kPanelW - 32, 34);
     tabs.selectedSegmentIndex = 0;
     tabs.selectedSegmentTintColor = [UIColor colorWithWhite:1 alpha:0.28];
     NSDictionary *white = @{ NSForegroundColorAttributeName: UIColor.whiteColor,
-                             NSFontAttributeName: [UIFont boldSystemFontOfSize:12] };
+                             NSFontAttributeName: [UIFont boldSystemFontOfSize:11] };
     [tabs setTitleTextAttributes:white forState:UIControlStateNormal];
     [tabs setTitleTextAttributes:white forState:UIControlStateSelected];
     [tabs addTarget:self action:@selector(tabChanged:) forControlEvents:UIControlEventValueChanged];
@@ -2651,7 +2657,8 @@ static void echo_cam_hook_known(void) {
     UIScrollView *tabAmp   = [self makeTab];
     UIScrollView *tabMusic = [self makeTab];
     UIScrollView *tabCam   = [self makeTab];
-    self.tabViews = @[tabEcho, tabEq, tabPitch, tabAmp, tabMusic, tabCam];
+    UIScrollView *tabSilver = [self makeTab];
+    self.tabViews = @[tabEcho, tabEq, tabPitch, tabAmp, tabMusic, tabCam, tabSilver];
     for (UIView *v in self.tabViews) { [panel addSubview:v]; v.hidden = (v != tabEcho); }
 
     CGFloat y;
@@ -2659,10 +2666,10 @@ static void echo_cam_hook_known(void) {
     // تبويب الصدى
     y = 4;
     y = [self addHeader:@"نوع الصدى (كل واحد لحاله)" to:tabEcho y:y];
-    NSArray *modeNames = @[@"👻 كهف مسكون", @"ديلاي", @"ديلاي شريط", @"غرفة", @"قاعة", @"ستاديوم", @"فضاء", @"✨ كريتف"];
+    NSArray *modeNames = @[@"👻 كهف مسكون", @"ديلاي", @"ديلاي شريط", @"غرفة", @"قاعة", @"ستاديوم", @"فضاء"];
     CGFloat mbw = (w - 16) / 3.0;
     NSMutableArray *mb = [NSMutableArray array];
-    for (NSInteger i = 0; i < 8; i++) {
+    for (NSInteger i = 0; i < 7; i++) {
         NSInteger col = i % 3, row = i / 3;
         UIButton *b = [self makeButton:modeNames[i]
                                  frame:CGRectMake(16 + col * (mbw + 8), y + row * 40, mbw, 32)
@@ -2820,6 +2827,15 @@ static void echo_cam_hook_known(void) {
     tabMusic.contentSize = CGSizeMake(kPanelW, y + 10);
 
     [self buildCamTab:tabCam];
+
+    // تبويب الصدى الفضي (كريتف): محرك مستقل عن الكهف
+    y = 4;
+    y = [self addHeader:@"🪩 صدى فضي (كريتف)" to:tabSilver y:y];
+    [self addToggle:T_SILVER to:tabSilver x:16 y:y width:w];
+    y += 42;
+    y = [self addSlider:S_SILVER to:tabSilver y:y];
+    y = [self addHint:@"الشدة والمضخّم مدموجين: كل ما رفعت الشدة يرتفع المضخّم معها.\nلو نزلت الشدة يبقى ذيل الصدى يتكرر بنفس صوته ويخبو لحاله، وما ينقطع." to:tabSilver y:y height:64];
+    tabSilver.contentSize = CGSizeMake(kPanelW, y + 10);
 
     [self refreshModeButtons];
     [self updatePitchLabel];
@@ -3304,26 +3320,7 @@ static void echo_cam_hook_known(void) {
     [self refreshModeButtons];
 }
 
-- (void)modeTapped:(UIButton *)b {
-    if (b.tag == 7) { [self applyCreative]; return; }
-    [self applyMode:b.tag];
-}
-
-// كريتف: كهف + تكرار مبعثر (Multi-Tap) بتردد أسرع، تكرارات كثيفة تخبو ببطء
-- (void)applyCreative {
-    [self applyMode:0];
-    [self setToggle:T_CAVE on:YES];
-    [self setToggle:T_REPEAT on:YES];
-    [self setSpec:S_LEVEL to:60];
-    [self setSpec:S_RANGE to:70];
-    [self setSpec:S_CAVEAMT to:100];
-    [self setSpec:S_DAMP to:55];
-    [self setSpec:S_MOD to:50];
-    [self setSpec:S_REPAMT to:100];
-    [self setSpec:S_TAPSPEED to:55];
-    [self setSpec:S_TAPFB to:80];
-    [self setSpec:S_TAPSCAT to:100];
-}
+- (void)modeTapped:(UIButton *)b { [self applyMode:b.tag]; }
 
 - (void)resetEcho {
     for (int i = S_LEVEL; i <= S_EQHI; i++) [self setSpec:i to:kSliders[i].def];
