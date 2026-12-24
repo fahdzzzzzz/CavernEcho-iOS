@@ -85,12 +85,12 @@ void DiscordEcho_SetSilverLevel(int v) { g_sil_level = clampi(v, 0, 100); }
 
 // إعدادات الصدى الفضي الكاملة (مستقلة عن الكهف)
 enum { SV_RANGE, SV_CAVEAMT, SV_DAMP, SV_MOD, SV_REPAMT, SV_SPEED, SV_FB, SV_SCAT, SV_TAPS, SV_PRE,
-       SV_EQ0, SV_EQ1, SV_EQ2, SV_EQ3, SV_EQ4, SV_EQ5, SV_EQ6, SV_OUT, SV_COUNT };
+       SV_EQ0, SV_EQ1, SV_EQ2, SV_EQ3, SV_EQ4, SV_EQ5, SV_EQ6, SV_OUT, SV_BOOST, SV_COUNT };
 // الموازن بالـ dB (من -12 إلى +12، والعادي 0). SV_OUT = مستوى الموازن من 0 إلى -24 dB.
-static volatile int g_sv[SV_COUNT] = { 70, 100, 55, 50, 100, 100, 80, 100, 8, 0,
-                                       0, 0, 0, 0, 0, 0, 0, 0 };
-static const int kSvMin[SV_COUNT] = { 0, 0, 0, 0, 0, 20, 0, 0, 1, 0, -12, -12, -12, -12, -12, -12, -12, -24 };
-static const int kSvMax[SV_COUNT] = { 100, 100, 100, 100, 100, 300, 100, 100, 8, 300, 12, 12, 12, 12, 12, 12, 12, 0 };
+static volatile int g_sv[SV_COUNT] = { 50, 100, 55, 50, 100, 100, 80, 100, 8, 0,
+                                       0, 0, 0, 0, 0, 0, 0, 0, 200 };
+static const int kSvMin[SV_COUNT] = { 0, 0, 0, 0, 0, 20, 0, 0, 1, 0, -12, -12, -12, -12, -12, -12, -12, -24, 100 };
+static const int kSvMax[SV_COUNT] = { 100, 100, 100, 100, 100, 300, 100, 100, 8, 300, 12, 12, 12, 12, 12, 12, 12, 0, 400 };
 void DiscordEcho_SetSilverParam(int idx, int v) {
     if (idx < 0 || idx >= SV_COUNT) return;
     g_sv[idx] = clampi(v, kSvMin[idx], kSvMax[idx]);
@@ -126,12 +126,14 @@ typedef struct {
 
 static EchoCtx g_ctx[NCTX];
 static int g_cleared[NCTX];
-static EchoCtx g_sctx[MAX_BUFS];   // محرك الصدى الفضي: حالته مستقلة عن الكهف
-static int g_sil_cleared[MAX_BUFS];
+#define SIL_SONG MAX_BUFS            // خانة إضافية: الأغنية تمر على الصدى الفضي بحالة مستقلة
+#define NSIL (MAX_BUFS + 1)
+static EchoCtx g_sctx[NSIL];   // محرك الصدى الفضي: حالته مستقلة عن الكهف
+static int g_sil_cleared[NSIL];
 #define SPD_LEN 32768
-static float g_spd[MAX_BUFS][SPD_LEN];    // تأخير مسبق للصدى الفضي
-static unsigned g_spd_w[MAX_BUFS];
-static float g_seq[MAX_BUFS][6];          // حالة موازن الـ7 نطاقات
+static float g_spd[NSIL][SPD_LEN];    // تأخير مسبق للصدى الفضي
+static unsigned g_spd_w[NSIL];
+static float g_seq[NSIL][6];          // حالة موازن الـ7 نطاقات
 
 // ---------- التكرار العشوائي للصدى الفضي (8 خطوط تنخلط ببعض) ----------
 typedef struct {
@@ -139,7 +141,7 @@ typedef struct {
     float fade[8], gain[8], ogain[8], lp[8];
     unsigned hold[8], w, seed;
 } SilverFdn;
-static SilverFdn g_fdn[MAX_BUFS];
+static SilverFdn g_fdn[NSIL];
 #define FDN_SEG (LINE_LEN / 8)
 
 static float fdn_rand(SilverFdn *f) {           // من 0 إلى 1
@@ -149,10 +151,15 @@ static float fdn_rand(SilverFdn *f) {           // من 0 إلى 1
     return (float)(x >> 8) * (1.0f / 16777216.0f);
 }
 
-// طول الذيل بالثواني من شريط "الارتداد": من ثانية إلى 45 ثانية (اسمياً)
+// طول الذيل بالثواني من شريط "مدى الصدى": من ثانية إلى 45 ثانية (اسمياً)
 static float silver_t60(void) {
-    float t = (float)g_sv[SV_FB] / 100.0f;
+    float t = (float)g_sv[SV_RANGE] / 100.0f;
     return 1.0f + 44.0f * t * t;
+}
+
+// الإرسال للصدى = الشدة × المضخّم (المضخّم شريط مستقل)
+static float silver_send(void) {
+    return ((float)g_sil_level / 100.0f) * ((float)g_sv[SV_BOOST] / 100.0f);
 }
 
 static float silver_fdn(int idx, EchoCtx *c, float in, float fs, int ch) {
@@ -180,7 +187,8 @@ static float silver_fdn(int idx, EchoCtx *c, float in, float fs, int ch) {
             f->d[k] = (unsigned)(sec * frate) * (unsigned)ch;
             f->gain[k] = powf(10.0f, -3.0f * sec / silver_t60());
             f->fade[k] = f->old[k] ? 0.0f : 1.0f;
-            f->hold[k] = (unsigned)((0.15f + 0.3f * fdn_rand(f)) * fs);
+            float hs = 0.55f - 0.45f * (float)g_sv[SV_FB] / 100.0f;   // أكثر = تكرارات أكثر تبدّلاً
+            f->hold[k] = (unsigned)(hs * (0.5f + fdn_rand(f)) * fs);
         }
         f->hold[k]--;
 
@@ -239,6 +247,7 @@ static void reset_all_now(void) {
         clear_ctx(i);
         g_cleared[i] = 1;
     }
+    silver_clear(SIL_SONG);
     for (int i = 0; i < MAX_BUFS; i++) {
         silver_clear(i);
         memset(&g_ps[i], 0, sizeof(g_ps[i]));
@@ -832,15 +841,14 @@ static void process_buffer(int idx, AudioBuffer *ab, const float *mus, UInt32 mu
     if (echo_on) echo_params(&P, rate, chans);
     EchoCtx *ctx = &g_ctx[idx];
 
-    // الشدة والمضخّم مدموجين: كل ما رفعت الشدة يرتفع الإرسال أكثر.
+    // الشدة تحدد كمية الإرسال، والمضخّم شريط مستقل يضرب الإرسال.
     // الخرج ثابت، فلو نزلت الشدة يبقى الذيل الموجود يتكرر بنفس صوته ويخبو طبيعي.
     EchoParams SP;
     SilverX SX;
     float sil_send = 0.0f;
     if (sil_on) {
         silver_params(&SP, &SX, rate, chans);
-        float s = (float)g_sil_level / 100.0f;
-        sil_send = s * (1.0f + 3.0f * s);
+        sil_send = silver_send();
     }
 
     float pk = 0.0f;
@@ -912,8 +920,10 @@ static OSStatus my_render(AudioUnit unit, AudioUnitRenderActionFlags *flags,
     int have_song = 0;
     if (frames <= MUSIC_TMP) {
         int s_echo = echo_enabled() && g_song_echo;
-        if (mus_on) g_stail = 8.0f * rate;
-        if (!s_echo) g_stail = mus_on ? g_stail : 0.0f;
+        int sil_song = g_sil_on && g_song_echo;       // الأغنية تمر على الصدى الفضي
+        if (!sil_song && !g_sil_cleared[SIL_SONG]) silver_clear(SIL_SONG);
+        if (mus_on) g_stail = (sil_song ? silver_t60() : 8.0f) * rate;
+        if (!s_echo && !sil_song) g_stail = mus_on ? g_stail : 0.0f;
         if (mus_on || g_stail > 0.0f) {
             if (s_echo) {
                 EchoParams SP;
@@ -926,6 +936,15 @@ static OSStatus my_render(AudioUnit unit, AudioUnitRenderActionFlags *flags,
                 }
             } else {
                 for (UInt32 i = 0; i < frames; i++) g_sout[i] = mus_on ? g_mtmp[i] : 0.0f;
+            }
+            if (sil_song) {
+                EchoParams SSP;
+                SilverX SSX;
+                silver_params(&SSP, &SSX, rate, 1);
+                float send = silver_send();
+                g_sil_cleared[SIL_SONG] = 0;
+                for (UInt32 i = 0; i < frames; i++)
+                    g_sout[i] = soft_limit(g_sout[i] + silver_run(SIL_SONG, g_sout[i] * send, &SSP, &SSX));
             }
             if (!mus_on) g_stail -= (float)frames;
             have_song = 1;
