@@ -44,6 +44,8 @@ static volatile int   g_robot = 0;
 static volatile int   g_voice_mute = 0;
 static volatile int   g_mic_mute_fast = 0; // زر الكتم السريع الجديد
 static volatile float g_peak  = 0.0f;
+static volatile int   g_sil_on = 0;     // صدى فضي (كريتف)
+static volatile int   g_sil_level = 50; // شدة مدموجة مع المضخّم
 
 static volatile int   g_selfmon = 0;
 static volatile int   g_selfmon_vol = 100;
@@ -68,7 +70,7 @@ void DiscordEcho_SetEqHiFreq(int v) { g_eq_hi_f = clampi(v, 1500, 9000); }
 void DiscordEcho_SetEqLo(int v)   { g_eq_lo = clampi(v, 0, 200); }
 void DiscordEcho_SetEqMid(int v)  { g_eq_mid = clampi(v, 0, 200); }
 void DiscordEcho_SetEqHi(int v)   { g_eq_hi = clampi(v, 0, 200); }
-void DiscordEcho_SetMode(int v)   { g_mode = clampi(v, 0, 7); }
+void DiscordEcho_SetMode(int v)   { g_mode = clampi(v, 0, 6); }
 void DiscordEcho_SetSongEcho(int on) { g_song_echo = on ? 1 : 0; }
 void DiscordEcho_SetSongPrivate(int on) { g_song_private = on ? 1 : 0; }
 void DiscordEcho_SetMonitor(int on) { g_monitor = on ? 1 : 0; }
@@ -78,6 +80,8 @@ void DiscordEcho_SetPitch(int v)  { g_pitch = clampi(v, -12, 12); }
 void DiscordEcho_SetRobot(int on) { g_robot = on ? 1 : 0; }
 void DiscordEcho_SetVoiceMute(int on) { g_voice_mute = on ? 1 : 0; }
 void DiscordEcho_SetMicMuteFast(int on) { g_mic_mute_fast = on ? 1 : 0; }
+void DiscordEcho_SetSilver(int on) { g_sil_on = on ? 1 : 0; }
+void DiscordEcho_SetSilverLevel(int v) { g_sil_level = clampi(v, 0, 100); }
 float DiscordEcho_GetPeak(void)   { return g_peak; }
 void DiscordEcho_SetSelfMonitor(int on) { g_selfmon = on ? 1 : 0; }
 void DiscordEcho_SetSelfMonitorVolume(int v) { g_selfmon_vol = clampi(v, 0, 200); }
@@ -109,6 +113,8 @@ typedef struct {
 
 static EchoCtx g_ctx[NCTX];
 static int g_cleared[NCTX];
+static EchoCtx g_sctx[MAX_BUFS];   // محرك الصدى الفضي: حالته مستقلة عن الكهف
+static int g_sil_cleared[MAX_BUFS];
 
 static void clear_ctx(int idx) { memset(&g_ctx[idx], 0, sizeof(g_ctx[idx])); }
 
@@ -136,6 +142,8 @@ static void reset_all_now(void) {
         g_cleared[i] = 1;
     }
     for (int i = 0; i < MAX_BUFS; i++) {
+        memset(&g_sctx[i], 0, sizeof(g_sctx[i]));
+        g_sil_cleared[i] = 1;
         memset(&g_ps[i], 0, sizeof(g_ps[i]));
         g_ps_on[i] = 0;
     }
@@ -229,10 +237,10 @@ static void echo_params(EchoParams *P, float rate, UInt32 chans) {
         P->kind = 1;
         P->tape = (mode == 2);
     } else if (mode >= 3) {
-        static const float kSize[8] = {0, 0, 0, 0.45f, 1.2f, 2.4f, 3.2f, 2.3f};
-        static const float kFb[8]   = {0, 0, 0, 0.76f, 0.90f, 0.955f, 0.975f, 0.965f};
-        static const float kWet[8]  = {0, 0, 0, 2.2f, 2.8f, 3.0f, 3.0f, 2.6f};
-        P->kind = (mode == 7) ? 3 : 2; // 7 = كريتف: ارتداد + ذيل مظلم طويل
+        static const float kSize[7] = {0, 0, 0, 0.45f, 1.2f, 2.4f, 3.2f};
+        static const float kFb[7]   = {0, 0, 0, 0.76f, 0.90f, 0.955f, 0.975f};
+        static const float kWet[7]  = {0, 0, 0, 2.2f, 2.8f, 3.0f, 3.0f};
+        P->kind = 2;
         size = kSize[mode] * (0.8f + 0.4f * r);
         fb = kFb[mode] + (r - 0.6f) * 0.04f;
         cwet = kWet[mode];
@@ -242,7 +250,6 @@ static void echo_params(EchoParams *P, float rate, UInt32 chans) {
     P->cave_wet = cwet;
 
     float dampc = 0.05f + 0.0085f * (float)g_damp;
-    if (mode == 7) { dampc += 0.25f; if (dampc > 0.92f) dampc = 0.92f; }
     P->damp = dampc;
     for (int c = 0; c < RV_COMBS; c++) {
         int L = (int)((float)kCombBase[c] * rs * size) * (int)chans;
@@ -287,15 +294,6 @@ static void echo_params(EchoParams *P, float rate, UInt32 chans) {
         P->dD = d;
         P->d_fb = 0.25f + 0.65f * tf;
         P->d_gain = 1.0f;
-        if (mode == 7) { // كريتف: ارتداد واضح بعد ~0.44 ث مع غمق الشريط
-            size_t dc = (size_t)(0.44f * ((float)g_tap_speed / 100.0f) * rate) * chans;
-            if (dc < 1) dc = 1;
-            if (dc >= LINE_LEN) dc = LINE_LEN - 1;
-            P->dD = dc;
-            P->d_fb = 0.30f + 0.30f * tf;
-            P->d_gain = 0.75f;
-            P->tape = 1;
-        }
     }
 
     float fs = rate * ch;
@@ -306,6 +304,53 @@ static void echo_params(EchoParams *P, float rate, UInt32 chans) {
     P->eq_gl = (float)g_eq_lo / 100.0f;
     P->eq_gm = (float)g_eq_mid / 100.0f;
     P->eq_gh = (float)g_eq_hi / 100.0f;
+}
+
+// صدى فضي (كريتف): تكرارات كثيفة مبعثرة وسريعة + ذيل كهف طويل. إعداداته ثابتة ومستقلة.
+static void silver_params(EchoParams *P, float rate, UInt32 chans) {
+    memset(P, 0, sizeof(*P));
+    float r = 0.7f, ch = (float)chans, rs = rate / 44100.0f;
+    P->kind = 0;
+    P->rep = 1;
+    P->cave = 1;
+    P->wet_gain = 1.0f;   // الخرج ثابت: الشدة تتحكم بالإرسال فقط، فالذيل ما يتغير
+
+    float size = 1.4f + 2.4f * r;
+    float fb = 0.84f + 0.152f * powf(r, 0.6f);
+    if (fb > 0.994f) fb = 0.994f;
+    P->cave_fb = fb;
+    P->cave_wet = 3.0f;
+    P->damp = 0.05f + 0.0085f * 55.0f;
+    for (int c = 0; c < RV_COMBS; c++) {
+        int L = (int)((float)kCombBase[c] * rs * size) * (int)chans;
+        if (L < 8) L = 8;
+        if (L > RV_COMB_MAX - 160) L = RV_COMB_MAX - 160;
+        P->clen[c] = L;
+    }
+    for (int a = 0; a < RV_APS; a++) {
+        int L = (int)((float)kApBase[a] * rs) * (int)chans;
+        P->alen[a] = L < 1 ? 1 : (L >= RV_AP_MAX ? RV_AP_MAX - 1 : L);
+    }
+    P->mod_depth = 0.5f * 24.0f * ch;
+    for (int c = 0; c < RV_COMBS; c++) {
+        float hz = 0.35f + 0.17f * (float)c;
+        P->lfo_inc[c] = 6.2831853f * hz / (rate * ch);
+    }
+
+    static const float kTapT[8] = {0.020f, 0.062f, 0.0925f, 0.1305f, 0.160f, 0.178f, 0.3044f, 0.3715f};
+    static const float kTapG[8] = {0.55f, 0.50f, 0.50f, 0.70f, 0.60f, 0.50f, 0.55f, 0.45f};
+    float tscale = 0.55f * (0.8f + 0.8f * r);   // سريع
+    for (int k = 0; k < 8; k++) {
+        size_t d = (size_t)(kTapT[k] * tscale * rate) * chans;
+        if (d < 1) d = 1;
+        if (d >= LINE_LEN) d = LINE_LEN - 1;
+        P->tapD[k] = d;
+        P->tapG[k] = kTapG[k];
+    }
+    P->fbk = 0.25f + 0.70f * 0.80f + 0.03f * r;
+    P->rep_gain = 1.2f * 0.45f;
+    P->eq_a1 = P->eq_a2 = 1.0f;                 // بدون موازن
+    P->eq_gl = P->eq_gm = P->eq_gh = 1.0f;
 }
 
 static float echo_run(EchoCtx *c, float y, const EchoParams *P) {
@@ -340,16 +385,6 @@ static float echo_run(EchoCtx *c, float y, const EchoParams *P) {
         wet += d * P->d_gain;
         if (++p >= LINE_LEN) p = 0;
         c->pos = p;
-    } else if (P->kind == 3) {
-        size_t p = c->pos;
-        if (p >= LINE_LEN) p = 0;
-        size_t i = p >= P->dD ? p - P->dD : p + LINE_LEN - P->dD;
-        float d = c->line[i];
-        c->tape += 0.30f * (d - c->tape);
-        c->line[p] = y + P->d_fb * c->tape;
-        if (++p >= LINE_LEN) p = 0;
-        c->pos = p;
-        wet += d * P->d_gain + rv_process(&c->rv, y + 0.6f * d, P) * P->cave_wet;
     } else {
         wet += rv_process(&c->rv, y, P) * P->cave_wet;
     }
@@ -593,6 +628,9 @@ static int echo_enabled(void) {
 static void process_buffer(int idx, AudioBuffer *ab, const float *mus, UInt32 mus_frames, float *voice) {
     // كتم المايك يسكت صوتي أنا وصداه فقط، والأغنية تكمل
     int mic_off = g_mic_mute_fast;
+    int sil_on = !mic_off && g_sil_on;
+    if (!sil_on && !g_sil_cleared[idx]) { memset(&g_sctx[idx], 0, sizeof(g_sctx[idx])); g_sil_cleared[idx] = 1; }
+    if (sil_on) g_sil_cleared[idx] = 0;
 
     int is_float = (g_fmt.mFormatFlags & kAudioFormatFlagIsFloat) != 0;
     UInt32 bits = g_fmt.mBitsPerChannel;
@@ -612,7 +650,7 @@ static void process_buffer(int idx, AudioBuffer *ab, const float *mus, UInt32 mu
     int ps_on = !mic_off && (semis != 0) && chans == 1;
     int robot_on = !mic_off && g_robot && chans == 1;
     int mute = mic_off || (g_voice_mute && (mus != NULL || g_mplaying));
-    int changed = echo_on || ps_on || robot_on || gn != 100 || mus != NULL || mute;
+    int changed = sil_on || echo_on || ps_on || robot_on || gn != 100 || mus != NULL || mute;
 
     if (!changed) {
         float pk = 0.0f;
@@ -653,6 +691,16 @@ static void process_buffer(int idx, AudioBuffer *ab, const float *mus, UInt32 mu
     if (echo_on) echo_params(&P, rate, chans);
     EchoCtx *ctx = &g_ctx[idx];
 
+    // الشدة والمضخّم مدموجين: كل ما رفعت الشدة يرتفع الإرسال أكثر.
+    // الخرج ثابت، فلو نزلت الشدة يبقى الذيل الموجود يتكرر بنفس صوته ويخبو طبيعي.
+    EchoParams SP;
+    float sil_send = 0.0f;
+    if (sil_on) {
+        silver_params(&SP, rate, chans);
+        float s = (float)g_sil_level / 100.0f;
+        sil_send = s * (1.0f + 3.0f * s);
+    }
+
     float pk = 0.0f;
     UInt32 ch = 0;
     size_t fi = 0;
@@ -670,6 +718,7 @@ static void process_buffer(int idx, AudioBuffer *ab, const float *mus, UInt32 mu
         }
 
         if (echo_on) y = y + echo_run(ctx, y, &P) * P.wet_gain;
+        if (sil_on) y = y + echo_run(&g_sctx[idx], y * sil_send, &SP);
 
         y = soft_limit(y * gain);
         if (voice && ch == 0 && fi < mus_frames) voice[fi] = y;
