@@ -87,7 +87,7 @@ void DiscordEcho_SetSilverLevel(int v) { g_sil_level = clampi(v, 0, 100); }
 enum { SV_RANGE, SV_CAVEAMT, SV_DAMP, SV_MOD, SV_REPAMT, SV_SPEED, SV_FB, SV_SCAT, SV_TAPS, SV_PRE,
        SV_EQ0, SV_EQ1, SV_EQ2, SV_EQ3, SV_EQ4, SV_EQ5, SV_EQ6, SV_OUT, SV_COUNT };
 // الموازن بالـ dB (من -12 إلى +12، والعادي 0). SV_OUT = مستوى الموازن من 0 إلى -24 dB.
-static volatile int g_sv[SV_COUNT] = { 70, 15, 55, 0, 100, 55, 80, 100, 8, 0,
+static volatile int g_sv[SV_COUNT] = { 70, 100, 55, 50, 100, 55, 80, 100, 8, 0,
                                        0, 0, 0, 0, 0, 0, 0, 0 };
 static const int kSvMin[SV_COUNT] = { 0, 0, 0, 0, 0, 20, 0, 0, 1, 0, -12, -12, -12, -12, -12, -12, -12, -24 };
 static const int kSvMax[SV_COUNT] = { 100, 100, 100, 100, 100, 300, 100, 100, 8, 300, 12, 12, 12, 12, 12, 12, 12, 0 };
@@ -348,8 +348,8 @@ static void silver_params(EchoParams *P, SilverX *X, float rate, UInt32 chans) {
     P->wet_gain = 1.0f;   // الخرج ثابت: الشدة تتحكم بالإرسال فقط، فالذيل ما يتغير
 
     float size = 1.4f + 2.4f * r;
-    // الكهف هنا غلاف خفيف: يخبو أسرع من التكرارات عشان الـ Multi-Tap يبقى واضح لين آخر الذيل
-    float fb = 0.80f + 0.12f * powf(r, 0.6f);
+    float fb = 0.84f + 0.152f * powf(r, 0.6f);
+    if (fb > 0.994f) fb = 0.994f;
     P->cave_fb = fb;
     P->cave_wet = 3.0f * (float)g_sv[SV_CAVEAMT] / 100.0f;
     P->damp = 0.05f + 0.0085f * (float)g_sv[SV_DAMP];
@@ -384,9 +384,18 @@ static void silver_params(EchoParams *P, SilverX *X, float rate, UInt32 chans) {
         P->tapG[k] = (k < taps) ? kTapG[k] : 0.0f;
     }
     float tf = (float)g_sv[SV_FB] / 100.0f;
-    // كل النقرات ترجع للخط (انظر silver_run)، فالتكرار المبعثر يدوم مع الذيل كله
-    float fbk = 0.70f + 0.30f * tf * (0.9f + 0.2f * r);
-    if (fbk > 0.985f) fbk = 0.985f;
+    // ارتداد الـ Multi-Tap محسوب عشان يخبو بنفس مدة ذيل الكهف، فيبقى التبعثر مسموع لين الآخر
+    float dm;
+    if (taps >= 8) dm = 0.38f * P->tapD[4] + 0.33f * P->tapD[6] + 0.29f * P->tapD[7];
+    else {
+        int n = taps < 3 ? taps : 3;
+        dm = 0.0f;
+        for (int j = 0; j < n; j++) dm += (float)P->tapD[taps - 1 - j] / (float)n;
+    }
+    float lm = 0.0f;
+    for (int c = 0; c < RV_COMBS; c++) lm += (float)P->clen[c] / (float)RV_COMBS;
+    float fbk = powf(fb, dm / lm * (1.8f - tf));
+    if (fbk > 0.96f) fbk = 0.96f;
     P->fbk = fbk;
     P->rep_gain = 1.2f * 0.45f * (float)g_sv[SV_REPAMT] / 100.0f;
 
@@ -422,10 +431,17 @@ static float silver_run(int idx, float in, const EchoParams *P, const SilverX *X
             q[k] = c->line[i];
             dsum += q[k] * P->tapG[k];
         }
-        // كل النقرات الفعالة ترجع للخط بأوزان مجموعها 1، فالتكرارات تتجدد وتتداخل بدون توقف
-        float fbs = 0.0f, wsum = 0.0f;
-        for (int k = 0; k < 8; k++) wsum += P->tapG[k];
-        if (wsum > 0.0f) for (int k = 0; k < 8; k++) fbs += q[k] * P->tapG[k] / wsum;
+        // الارتداد من النقرات البعيدة فقط (النقرات القصيرة هي سبب الطنين)
+        float fbs;
+        if (X->taps >= 8) fbs = 0.38f * q[4] + 0.33f * q[6] + 0.29f * q[7];
+        else {
+            int n = X->taps < 3 ? X->taps : 3;
+            fbs = 0.0f;
+            for (int j = 0; j < n; j++) fbs += q[X->taps - 1 - j] / (float)n;
+        }
+        // تنعيم خفيف للترددات العالية داخل الحلقة يمنع الرنة المعدنية
+        c->tape += (1.0f - 0.35f * P->damp) * (fbs - c->tape);
+        fbs = c->tape;
         c->line[p] = y + P->fbk * fbs;
         wet += dsum * P->rep_gain;
         rin = y + 0.3f * dsum;
