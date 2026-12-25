@@ -74,7 +74,7 @@ extern void  DiscordEcho_ResetAll(void);
 SVSET(range, 0) SVSET(caveamt, 1) SVSET(damp, 2) SVSET(mod, 3) SVSET(repamt, 4)
 SVSET(speed, 5) SVSET(fb, 6) SVSET(scat, 7) SVSET(taps, 8) SVSET(pre, 9)
 SVSET(eq0, 10) SVSET(eq1, 11) SVSET(eq2, 12) SVSET(eq3, 13) SVSET(eq4, 14) SVSET(eq5, 15) SVSET(eq6, 16)
-SVSET(out, 17) SVSET(boost, 18)
+SVSET(out, 17) SVSET(boost, 18) SVSET(late, 19)
 
 static NSString *const kModeKey  = @"DiscordEchoMode";
 static NSString *const kPitchKey = @"DiscordEchoPitch";
@@ -114,7 +114,7 @@ enum {
     S_SILVER,
     S_SV_RANGE, S_SV_CAVEAMT, S_SV_DAMP, S_SV_MOD,
     S_SV_REPAMT, S_SV_SPEED, S_SV_FB, S_SV_SCAT, S_SV_TAPS, S_SV_PRE,
-    S_SV_EQ0, S_SV_EQ1, S_SV_EQ2, S_SV_EQ3, S_SV_EQ4, S_SV_EQ5, S_SV_EQ6, S_SV_OUT, S_SV_BOOST,
+    S_SV_EQ0, S_SV_EQ1, S_SV_EQ2, S_SV_EQ3, S_SV_EQ4, S_SV_EQ5, S_SV_EQ6, S_SV_OUT, S_SV_BOOST, S_SV_LATE,
     S_COUNT
 };
 
@@ -139,13 +139,13 @@ static const SliderSpec kSliders[S_COUNT] = {
     [S_MONVOL]   = { @"مستوى سماعك للأغنية",   @"%",    @"DiscordEchoMonVol",  0, 200, 100, DiscordEcho_SetMonitorVolume, nil },
     [S_SELFVOL]  = { @"مستوى سماعك لصوتك",     @"%",    @"DiscordEchoSelfVol", 0, 200, 100, DiscordEcho_SetSelfMonitorVolume, nil },
     [S_SILVER]   = { @"شدة الصدى الفضي", @"", @"DiscordEchoSilverLevel4", 0, 100, 100, DiscordEcho_SetSilverLevel, @"الشدة: 0 (الذيل يكمل)" },
-    [S_SV_RANGE]   = { @"مدى الصدى (طول الذيل)",   @"",    @"DiscordEchoSvRange4",  0, 100,  50, sv_set_range,   nil },
+    [S_SV_RANGE]   = { @"مدى الصدى (طول الذيل)",   @"",    @"DiscordEchoSvRange5",  0, 100,  60, sv_set_range,   nil },
     [S_SV_CAVEAMT] = { @"شدة الكهف",               @"",    @"DiscordEchoSvCaveAmt", 0, 100, 100, sv_set_caveamt, @"الكهف: متوقف" },
-    [S_SV_DAMP]    = { @"تغميق الذيل",             @"",    @"DiscordEchoSvDamp",    0, 100,  55, sv_set_damp,    nil },
+    [S_SV_DAMP]    = { @"تغميق الذيل",             @"",    @"DiscordEchoSvDamp2",   0, 100,  40, sv_set_damp,    nil },
     [S_SV_MOD]     = { @"تنعيم الموجة",            @"",    @"DiscordEchoSvMod",     0, 100,  50, sv_set_mod,     nil },
     [S_SV_REPAMT]  = { @"شدة التكرار (Multi-Tap)", @"",    @"DiscordEchoSvRepAmt2", 0, 300, 100, sv_set_repamt,  @"التكرار: متوقف" },
-    [S_SV_SPEED]   = { @"سرعة التكرارات (أعلى = أسرع)", @"%", @"DiscordEchoSvSpeed4",  35, 250,  100, sv_set_speed,   nil },
-    [S_SV_FB]      = { @"ارتداد التكرارات", @"",   @"DiscordEchoSvFb",      0, 100,  80, sv_set_fb,      nil },
+    [S_SV_SPEED]   = { @"تردد التكرار (Multi-Tap)", @"%", @"DiscordEchoSvSpeed5",  50, 300,  100, sv_set_speed,   nil },
+    [S_SV_FB]      = { @"عدد التكرارات", @"",   @"DiscordEchoSvFb2",     0, 100,  60, sv_set_fb,      nil },
     [S_SV_SCAT]    = { @"التبعثر",                 @"",    @"DiscordEchoSvScat",    0, 100, 100, sv_set_scat,    nil },
     [S_SV_TAPS]    = { @"عدد النقرات الفعالة (1-8)", @"",  @"DiscordEchoSvTaps",    1,   8,   8, sv_set_taps,    nil },
     [S_SV_PRE]     = { @"تأخير بداية الصدى",       @" ms", @"DiscordEchoSvPre",     0, 300,   0, sv_set_pre,     nil },
@@ -156,6 +156,7 @@ static const SliderSpec kSliders[S_COUNT] = {
     [S_SV_EQ4]     = { @"2 kHz",                   @" dB", @"DiscordEchoSvEqDb4", -12, 12, 0, sv_set_eq4, nil },
     [S_SV_EQ5]     = { @"4 kHz",                   @" dB", @"DiscordEchoSvEqDb5", -12, 12, 0, sv_set_eq5, nil },
     [S_SV_EQ6]     = { @"8 kHz",                   @" dB", @"DiscordEchoSvEqDb6", -12, 12, 0, sv_set_eq6, nil },
+    [S_SV_LATE]    = { @"تبعثر آخر الذيل (إضافي)", @"",   @"DiscordEchoSvLate",    0, 100,   0, sv_set_late,    nil },
     [S_SV_BOOST]   = { @"مضخّم الصدى الفضي",       @"%",   @"DiscordEchoSvBoost2",  100, 400, 100, sv_set_boost,  nil },
     [S_SV_OUT]     = { @"مستوى الموازن (Level)",   @" dB", @"DiscordEchoSvOut",     -24,   0,   0, sv_set_out,    nil },
 };
@@ -2865,6 +2866,7 @@ static void echo_cam_hook_known(void) {
     y += 42;
     y = [self addSlider:S_SILVER to:tabSilver y:y];
     y = [self addSlider:S_SV_BOOST to:tabSilver y:y];
+    y = [self addSlider:S_SV_LATE to:tabSilver y:y];
     y = [self addHint:@"الشدة تتحكم بكمية الصوت الداخل للصدى، والمضخّم شريط مستقل. لو نزلت الشدة يبقى الذيل يخبو لحاله. الأغاني تمر على الصدى الفضي أيضاً." to:tabSilver y:y height:36];
 
     y = [self addHeader:@"🔁 التكرار المبعثر (Multi-Tap)" to:tabSilver y:y];
@@ -3383,7 +3385,7 @@ static void echo_cam_hook_known(void) {
 }
 
 - (void)resetSilver {
-    for (int i = S_SILVER; i <= S_SV_BOOST; i++) [self setSpec:i to:kSliders[i].def];
+    for (int i = S_SILVER; i <= S_SV_LATE; i++) [self setSpec:i to:kSliders[i].def];
 }
 
 - (void)applyEqPreset:(NSInteger)i {
