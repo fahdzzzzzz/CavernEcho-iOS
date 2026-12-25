@@ -130,7 +130,7 @@ static int g_cleared[NCTX];
 #define NSIL (MAX_BUFS + 1)
 static EchoCtx g_sctx[NSIL];
 static int g_sil_cleared[NSIL];
-#define SPD_LEN 131072
+#define SPD_LEN 262144
 static float g_spd[NSIL][SPD_LEN];    // تأخير مسبق للصدى الفضي
 static unsigned g_spd_w[NSIL];
 static float g_seq[NSIL][6];          // حالة موازن الـ7 نطاقات
@@ -175,10 +175,10 @@ static float silver_fdn(int idx, EchoCtx *c, float in, float fs, int ch) {
     for (int k = 0; k < 8; k++) {
         // كل خط يقفز لتأخير عشوائي جديد بوقت مختلف، طول ما الذيل شغال
         if (f->hold[k] == 0 || f->d[k] == 0) {
-            static const float kT[8] = {0.0293f, 0.0431f, 0.0617f, 0.0797f, 0.1031f, 0.1277f, 0.1733f, 0.2239f};
+            static const float kT[8] = {0.085f, 0.170f, 0.265f, 0.365f, 0.475f, 0.595f, 0.725f, 0.865f};
             float sc = (float)g_sv[SV_SCAT] / 100.0f;
             float speed = (float)g_sv[SV_SPEED] / 100.0f;
-            float base = (kT[k] * sc + 0.03f * (float)(k + 1) * (1.0f - sc)) * speed;
+            float base = (kT[k] * sc + 0.11f * (float)(k + 1) * (1.0f - sc)) * speed;
             float sec = base * (1.0f + sc * 0.7f * (fdn_rand(f) - 0.5f));
             float maxs = (float)(FDN_SEG / ch - 2) / frate;
             if (sec > maxs) sec = maxs;
@@ -493,22 +493,22 @@ static float silver_run(int idx, float in, const EchoParams *P, const SilverX *X
             unsigned back = (unsigned)X->pre + (unsigned)(kEt[k] * X->fs / (float)X->ch) * (unsigned)X->ch;
             if (back < SPD_LEN) early += kEg[k] * g_spd[idx][(w - back) & (SPD_LEN - 1)];
         }
-        wet += early * P->rep_gain * 0.5f;
+        wet += early * P->rep_gain * 0.2f;
     }
     if (P->rep) {
         // تكرارات البداية: ثابتة وواضحة (بدون تبديل عشوائي) ثم يكمل الذيل المتبعثر
-        static const float kCt[8] = {0.0293f, 0.0431f, 0.0617f, 0.0797f, 0.1031f, 0.1277f, 0.1733f, 0.2239f};
+        static const float kCt[8] = {0.085f, 0.170f, 0.265f, 0.365f, 0.475f, 0.595f, 0.725f, 0.865f};
         float sc = (float)g_sv[SV_SCAT] / 100.0f;
         float speed = (float)g_sv[SV_SPEED] / 100.0f;
         int nt = g_sv[SV_TAPS];
         float ct = 0.0f;
         for (int k = 0; k < 8 && k < nt; k++) {
-            float t = (kCt[k] * sc + 0.03f * (float)(k + 1) * (1.0f - sc)) * speed;
+            float t = (kCt[k] * sc + 0.11f * (float)(k + 1) * (1.0f - sc)) * speed;
             unsigned back = (unsigned)X->pre + (unsigned)(t * X->fs / (float)X->ch) * (unsigned)X->ch;
-            if (back < SPD_LEN) ct += (0.85f - 0.07f * (float)k) * g_spd[idx][(w - back) & (SPD_LEN - 1)];
+            if (back < SPD_LEN) ct += (1.0f - 0.09f * (float)k) * g_spd[idx][(w - back) & (SPD_LEN - 1)];
         }
-        wet += ct * P->rep_gain * 0.4f;
-        wet += silver_fdn(idx, c, y, X->fs, X->ch) * P->rep_gain * 0.35f;
+        wet += ct * P->rep_gain * 0.55f;
+        wet += silver_fdn(idx, c, y, X->fs, X->ch) * P->rep_gain * 0.25f;
     }
     if (P->cave) wet += rv_process(&c->rv, y, P) * P->cave_wet;
 
