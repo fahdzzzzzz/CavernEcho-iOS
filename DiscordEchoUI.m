@@ -138,7 +138,7 @@ static const SliderSpec kSliders[S_COUNT] = {
     [S_MUSVOL]   = { @"مستوى الأغنية",         @"%",    @"DiscordEchoMusicVol", 0, 200, 100, DiscordEcho_MusicSetVolume,  nil },
     [S_MONVOL]   = { @"مستوى سماعك للأغنية",   @"%",    @"DiscordEchoMonVol",  0, 200, 100, DiscordEcho_SetMonitorVolume, nil },
     [S_SELFVOL]  = { @"مستوى سماعك لصوتك",     @"%",    @"DiscordEchoSelfVol", 0, 200, 100, DiscordEcho_SetSelfMonitorVolume, nil },
-    [S_SILVER]   = { @"شدة الصدى الفضي", @"", @"DiscordEchoSilverLevel", 0, 100, 50, DiscordEcho_SetSilverLevel, @"الشدة: 0 (الذيل يكمل)" },
+    [S_SILVER]   = { @"شدة الصدى الفضي", @"", @"DiscordEchoSilverLevel3", 0, 300, 100, DiscordEcho_SetSilverLevel, @"الشدة: 0 (الذيل يكمل)" },
     [S_SV_RANGE]   = { @"مدى الصدى (طول الذيل)",   @"",    @"DiscordEchoSvRange4",  0, 100,  50, sv_set_range,   nil },
     [S_SV_CAVEAMT] = { @"شدة الكهف",               @"",    @"DiscordEchoSvCaveAmt", 0, 100, 100, sv_set_caveamt, @"الكهف: متوقف" },
     [S_SV_DAMP]    = { @"تغميق الذيل",             @"",    @"DiscordEchoSvDamp",    0, 100,  55, sv_set_damp,    nil },
@@ -156,7 +156,7 @@ static const SliderSpec kSliders[S_COUNT] = {
     [S_SV_EQ4]     = { @"2 kHz",                   @" dB", @"DiscordEchoSvEqDb4", -12, 12, 0, sv_set_eq4, nil },
     [S_SV_EQ5]     = { @"4 kHz",                   @" dB", @"DiscordEchoSvEqDb5", -12, 12, 0, sv_set_eq5, nil },
     [S_SV_EQ6]     = { @"8 kHz",                   @" dB", @"DiscordEchoSvEqDb6", -12, 12, 0, sv_set_eq6, nil },
-    [S_SV_BOOST]   = { @"مضخّم الصدى الفضي",       @"%",   @"DiscordEchoSvBoost",   100, 400, 200, sv_set_boost,  nil },
+    [S_SV_BOOST]   = { @"مضخّم الصدى الفضي",       @"%",   @"DiscordEchoSvBoost2",  100, 400, 100, sv_set_boost,  nil },
     [S_SV_OUT]     = { @"مستوى الموازن (Level)",   @" dB", @"DiscordEchoSvOut",     -24,   0,   0, sv_set_out,    nil },
 };
 
