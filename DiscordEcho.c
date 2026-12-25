@@ -133,6 +133,10 @@ static int g_sil_cleared[NSIL];
 #define SPD_LEN 262144
 static float g_spd[NSIL][SPD_LEN];    // تأخير مسبق للصدى الفضي
 static unsigned g_spd_w[NSIL];
+#define LP_LEN 65536
+static float g_lpb[NSIL][LP_LEN];     // حلقة التكرار المنتظم (تكرارات واضحة طول الذيل)
+static unsigned g_lpw[NSIL];
+static float g_lplp[NSIL][2];
 static float g_seq[NSIL][6];          // حالة موازن الـ7 نطاقات
 
 // ---------- التكرار العشوائي للصدى الفضي (8 خطوط تنخلط ببعض) ----------
@@ -225,6 +229,9 @@ static void silver_clear(int i) {
     memset(&g_fdn[i], 0, sizeof(g_fdn[i]));
     memset(g_spd[i], 0, sizeof(g_spd[i]));
     g_spd_w[i] = 0;
+    memset(g_lpb[i], 0, sizeof(g_lpb[i]));
+    g_lpw[i] = 0;
+    g_lplp[i][0] = g_lplp[i][1] = 0.0f;
     memset(g_seq[i], 0, sizeof(g_seq[i]));
     g_sil_cleared[i] = 1;
 }
@@ -508,7 +515,34 @@ static float silver_run(int idx, float in, const EchoParams *P, const SilverX *X
             if (back < SPD_LEN) ct += (1.0f - 0.09f * (float)k) * g_spd[idx][(w - back) & (SPD_LEN - 1)];
         }
         wet += ct * P->rep_gain * 0.55f;
-        wet += silver_fdn(idx, c, y, X->fs, X->ch) * P->rep_gain * 0.25f;
+        // حلقة تكرار: تكرارات منفصلة كل ~0.1 ثانية تستمر لين نهاية الذيل (مثل الصدى المرجعي)،
+        // بتأخيرات مختلفة شوي عشان تتبعثر، ومع قص للترددات العالية في كل دورة.
+        {
+            float rate = X->fs / (float)X->ch;
+            float L = 0.095f * (float)g_sv[SV_SPEED] / 100.0f;
+            if (L < 0.03f) L = 0.03f;
+            if (L > 0.30f) L = 0.30f;
+            float sc2 = (float)g_sv[SV_SCAT] / 100.0f;
+            float rr[3] = {1.0f, 1.18f + 0.22f * sc2, 1.62f + 0.38f * sc2};
+            unsigned lw = g_lpw[idx];
+            float tp[3];
+            for (int k = 0; k < 3; k++) {
+                unsigned d = (unsigned)(L * rr[k] * rate) * (unsigned)X->ch;
+                if (d >= LP_LEN) d = LP_LEN - (unsigned)X->ch;
+                tp[k] = g_lpb[idx][(lw - d) & (LP_LEN - 1)];
+            }
+            float g = powf(10.0f, -3.0f * 1.3f * L / silver_t60());
+            if (g > 0.97f) g = 0.97f;
+            float fbk = g * (0.45f * tp[0] + 0.33f * tp[1] + 0.22f * tp[2]);
+            int ci = (int)(lw % (unsigned)X->ch); if (ci > 1) ci = 1;
+            float la = 1.0f - expf(-6.2831853f * 3500.0f / rate);
+            float lin = powf(1.0f - g * g, 0.25f);
+            g_lplp[idx][ci] += la * ((y * lin + fbk) - g_lplp[idx][ci]);
+            g_lpb[idx][lw & (LP_LEN - 1)] = g_lplp[idx][ci];
+            g_lpw[idx] = lw + 1;
+            wet += (0.45f * tp[0] + 0.33f * tp[1] + 0.22f * tp[2]) * P->rep_gain * 0.9f;
+        }
+        wet += silver_fdn(idx, c, y, X->fs, X->ch) * P->rep_gain * 0.12f;
     }
     if (P->cave) wet += rv_process(&c->rv, y, P) * P->cave_wet;
 
