@@ -145,7 +145,7 @@ static const SliderSpec kSliders[S_COUNT] = {
     [S_SV_MOD]     = { @"تنعيم الموجة",            @"",    @"DiscordEchoSvMod",     0, 100,  50, sv_set_mod,     nil },
     [S_SV_REPAMT]  = { @"شدة التكرار (Multi-Tap)", @"",    @"DiscordEchoSvRepAmt2", 0, 300, 100, sv_set_repamt,  @"التكرار: متوقف" },
     [S_SV_SPEED]   = { @"سرعة التكرارات (أعلى = أسرع)", @"%", @"DiscordEchoSvSpeed4",  35, 250,  100, sv_set_speed,   nil },
-    [S_SV_FB]      = { @"كثرة تبدّل التكرارات", @"",   @"DiscordEchoSvFb",      0, 100,  80, sv_set_fb,      nil },
+    [S_SV_FB]      = { @"ارتداد التكرارات", @"",   @"DiscordEchoSvFb",      0, 100,  80, sv_set_fb,      nil },
     [S_SV_SCAT]    = { @"التبعثر",                 @"",    @"DiscordEchoSvScat",    0, 100, 100, sv_set_scat,    nil },
     [S_SV_TAPS]    = { @"عدد النقرات الفعالة (1-8)", @"",  @"DiscordEchoSvTaps",    1,   8,   8, sv_set_taps,    nil },
     [S_SV_PRE]     = { @"تأخير بداية الصدى",       @" ms", @"DiscordEchoSvPre",     0, 300,   0, sv_set_pre,     nil },
