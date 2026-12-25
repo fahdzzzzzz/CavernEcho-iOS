@@ -89,8 +89,8 @@ enum { SV_RANGE, SV_CAVEAMT, SV_DAMP, SV_MOD, SV_REPAMT, SV_SPEED, SV_FB, SV_SCA
 // الموازن بالـ dB (من -12 إلى +12، والعادي 0). SV_OUT = مستوى الموازن من 0 إلى -24 dB.
 static volatile int g_sv[SV_COUNT] = { 50, 100, 55, 50, 100, 100, 80, 100, 8, 0,
                                        0, 0, 0, 0, 0, 0, 0, 0, 100 };
-static const int kSvMin[SV_COUNT] = { 0, 0, 0, 0, 0, 20, 0, 0, 1, 0, -12, -12, -12, -12, -12, -12, -12, -24, 100 };
-static const int kSvMax[SV_COUNT] = { 100, 100, 100, 100, 300, 300, 100, 100, 8, 300, 12, 12, 12, 12, 12, 12, 12, 0, 400 };
+static const int kSvMin[SV_COUNT] = { 0, 0, 0, 0, 0, 35, 0, 0, 1, 0, -12, -12, -12, -12, -12, -12, -12, -24, 100 };
+static const int kSvMax[SV_COUNT] = { 100, 100, 100, 100, 300, 250, 100, 100, 8, 300, 12, 12, 12, 12, 12, 12, 12, 0, 400 };
 void DiscordEcho_SetSilverParam(int idx, int v) {
     if (idx < 0 || idx >= SV_COUNT) return;
     g_sv[idx] = clampi(v, kSvMin[idx], kSvMax[idx]);
@@ -176,7 +176,7 @@ static float silver_fdn(int idx, EchoCtx *c, float in, float fs, int ch) {
     float step = 1.0f / (0.05f * fs);            // انتقال ناعم 50ms (بدون تغيير النبرة)
     int taps = g_sv[SV_TAPS];
     float sc = (float)g_sv[SV_SCAT] / 100.0f;
-    float speed = (float)g_sv[SV_SPEED] / 100.0f;
+    float speed = 100.0f / (float)g_sv[SV_SPEED];   // سرعة أعلى = تأخيرات أقصر
     unsigned p = f->w % FDN_SEG;
     float v[8], sum = 0.0f, out = 0.0f, gsq = 0.0f;
 
@@ -501,19 +501,20 @@ static float silver_run(int idx, float in, const EchoParams *P, const SilverX *X
         {
             static const float kRb[8] = {1.00f, 1.37f, 1.91f, 2.43f, 3.11f, 3.67f, 4.29f, 4.93f};
             float rate = X->fs / (float)X->ch;
-            float L = 0.07f * (float)g_sv[SV_SPEED] / 100.0f;
-            if (L < 0.025f) L = 0.025f;
-            if (L > 0.20f) L = 0.20f;
+            float L = 0.045f * 100.0f / (float)g_sv[SV_SPEED];   // سرعة أعلى = تكرارات أسرع
+            if (L < 0.012f) L = 0.012f;
+            if (L > 0.14f) L = 0.14f;
             float sc2 = (float)g_sv[SV_SCAT] / 100.0f;
             int nt2 = g_sv[SV_TAPS]; if (nt2 < 1) nt2 = 1; if (nt2 > 8) nt2 = 8;
             unsigned lw = g_lpw[idx];
-            float direct = 0.0f, tp[8], wsum = 0.0f, tsum = 0.0f, wfb = 0.0f, avgd = 0.0f;
+            float direct = 0.0f, tp[8], dbk[2] = {0.0f, 0.0f}, wsum = 0.0f, tsum = 0.0f, wfb = 0.0f, avgd = 0.0f;
             for (int k = 0; k < nt2; k++) {
                 float r = (float)(k + 1) * (1.0f - sc2) + kRb[k] * sc2;
                 unsigned chn = (unsigned)X->ch;
                 unsigned db = (unsigned)(L * r * rate) * chn;
                 if (db >= LP_LEN / 2) db = (LP_LEN / 2 - chn) / chn * chn;
                 if (db < chn) db = chn;
+                if (k < 2) dbk[k] = (float)db;
                 TapHop *h = &g_th[idx][k];
                 if (h->rs == 0) h->rs = 2463534242u + 7919u * (unsigned)(idx * 8 + k + 1);
                 if (h->dcur == 0) { h->dcur = h->dnext = db; }
@@ -548,18 +549,23 @@ static float silver_run(int idx, float in, const EchoParams *P, const SilverX *X
                 direct += wk * ((1.0f - xf) * s0 + xf * s1);   // تكرار مباشر: واضح وبدون قص
                 wsum += wk; tsum += tp[k]; avgd += wk * L * r;
             }
-            avgd /= wsum;
+            avgd = L * (0.6f * ((float)(1) * (1.0f - sc2) + kRb[0] * sc2) + 0.4f * ((float)(2) * (1.0f - sc2) + kRb[1] * sc2));
             float g = powf(10.0f, -3.0f * avgd / silver_t60());
             if (g > 0.97f) g = 0.97f;
-            float fbk = g * tsum / wsum;
+            // الارتداد من تكرارين فقط: التكرارات تبقى منفصلة وواضحة (ما تتحول لضباب) وتدوم لين النهاية
+            // الارتداد بأزمنة ثابتة (ما تتبدّل) عشان السلسلة ما تنقطع؛ التبعثر يطلع من التكرارات المباشرة
+            unsigned fd1 = nt2 > 1 ? (unsigned)dbk[1] : (unsigned)dbk[0];
+            float raw0 = g_lpb[idx][(lw - (unsigned)dbk[0]) & (LP_LEN - 1)];
+            float raw1 = g_lpb[idx][(lw - fd1) & (LP_LEN - 1)];
+            float fbk = g * (0.85f * raw0 + 0.15f * raw1);
             int ci = (int)(lw % (unsigned)X->ch); if (ci > 1) ci = 1;
             float la = 1.0f - expf(-6.2831853f * 4500.0f / rate);
-            float lin = powf(1.0f - g * g, 0.25f);
+            float lin = powf(1.0f - g * g, 0.12f);
             g_lplp[idx][ci] += la * ((y * lin + fbk) - g_lplp[idx][ci]);
             g_lpb[idx][lw & (LP_LEN - 1)] = g_lplp[idx][ci];
             g_lpw[idx] = lw + 1;
             wfb = tsum / wsum;
-            wet += (direct * 0.9f / wsum * 2.2f + wfb * 2.0f) * P->rep_gain;
+            wet += (direct * 0.9f / wsum * 1.6f + wfb * 3.2f) * P->rep_gain;
         }
         wet += silver_fdn(idx, c, y, X->fs, X->ch) * P->rep_gain * 0.05f;
     }
