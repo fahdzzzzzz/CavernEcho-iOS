@@ -128,7 +128,8 @@ static EchoCtx g_ctx[NCTX];
 static int g_cleared[NCTX];
 #define SIL_SONG MAX_BUFS            // خانة إضافية: الأغنية تمر على الصدى الفضي بحالة مستقلة
 #define NSIL (MAX_BUFS + 1)
-static EchoCtx g_sctx[NSIL];   // محرك الصدى الفضي: حالته مستقلة عن الكهف
+static EchoCtx g_sctx[NSIL];
+static float g_slim[NSIL][2] = {{0}};   // [0]=تخفيض الضاغط [1]=قمة   // محرك الصدى الفضي: حالته مستقلة عن الكهف
 static int g_sil_cleared[NSIL];
 #define SPD_LEN 32768
 static float g_spd[NSIL][SPD_LEN];    // تأخير مسبق للصدى الفضي
@@ -219,6 +220,7 @@ static void silver_clear(int i) {
     memset(g_spd[i], 0, sizeof(g_spd[i]));
     g_spd_w[i] = 0;
     memset(g_seq[i], 0, sizeof(g_seq[i]));
+    g_slim[i][0] = g_slim[i][1] = 0.0f;
     g_sil_cleared[i] = 1;
 }
 
@@ -500,7 +502,21 @@ static float silver_run(int idx, float in, const EchoParams *P, const SilverX *X
         prev = lp[i];
     }
     out += (wet - prev) * X->eq_g[6];
-    return out * X->outg;
+    out *= X->outg;
+
+    // ضاغط خاص بالصدى فقط: لو رفعت الشدة أو المضخّم يبقى الصدى واضح بدل ما يتحول
+    // لانفجار. يشتغل على الخرج فقط (خارج حلقة الارتداد) فما يغيّر شكل الذيل.
+    float *gs = &g_slim[idx][0], *ge = &g_slim[idx][1];
+    float aa = out < 0 ? -out : out;
+    if (aa > *ge) *ge = aa; else *ge += (aa - *ge) * (4.0f / X->fs);   // قمة تنزل ببطء (~0.25 ثانية)
+    float target = *ge > 0.35f ? 0.35f / *ge : 1.0f;
+    float k = target < 1.0f - *gs ? (1.0f - expf(-1.0f / (0.003f * X->fs)))   // ضغط سريع
+                           : (1.0f - expf(-1.0f / (0.25f * X->fs)));   // رجوع هادئ
+    float gain_now = 1.0f - *gs;           // *gs = مقدار التخفيض (صفر = بدون ضغط)
+    gain_now += (target - gain_now) * k;
+    *gs = 1.0f - gain_now;
+    out *= gain_now;
+    return out;
 }
 
 static float echo_run(EchoCtx *c, float y, const EchoParams *P) {
