@@ -45,7 +45,7 @@ static volatile int   g_voice_mute = 0;
 static volatile int   g_mic_mute_fast = 0; // زر الكتم السريع الجديد
 static volatile float g_peak  = 0.0f;
 static volatile int   g_sil_on = 0;     // صدى فضي (كريتف)
-static volatile int   g_sil_level = 100; // شدة الصدى الفضي 0..300
+static volatile int   g_sil_level = 100; // شدة الصدى الفضي 0..100
 
 static volatile int   g_selfmon = 0;
 static volatile int   g_selfmon_vol = 100;
@@ -81,7 +81,7 @@ void DiscordEcho_SetRobot(int on) { g_robot = on ? 1 : 0; }
 void DiscordEcho_SetVoiceMute(int on) { g_voice_mute = on ? 1 : 0; }
 void DiscordEcho_SetMicMuteFast(int on) { g_mic_mute_fast = on ? 1 : 0; }
 void DiscordEcho_SetSilver(int on) { g_sil_on = on ? 1 : 0; }
-void DiscordEcho_SetSilverLevel(int v) { g_sil_level = clampi(v, 0, 300); }
+void DiscordEcho_SetSilverLevel(int v) { g_sil_level = clampi(v, 0, 100); }
 
 // إعدادات الصدى الفضي الكاملة (مستقلة عن الكهف)
 enum { SV_RANGE, SV_CAVEAMT, SV_DAMP, SV_MOD, SV_REPAMT, SV_SPEED, SV_FB, SV_SCAT, SV_TAPS, SV_PRE,
@@ -90,7 +90,7 @@ enum { SV_RANGE, SV_CAVEAMT, SV_DAMP, SV_MOD, SV_REPAMT, SV_SPEED, SV_FB, SV_SCA
 static volatile int g_sv[SV_COUNT] = { 50, 100, 55, 50, 100, 100, 80, 100, 8, 0,
                                        0, 0, 0, 0, 0, 0, 0, 0, 100 };
 static const int kSvMin[SV_COUNT] = { 0, 0, 0, 0, 0, 20, 0, 0, 1, 0, -12, -12, -12, -12, -12, -12, -12, -24, 100 };
-static const int kSvMax[SV_COUNT] = { 100, 100, 100, 100, 100, 300, 100, 100, 8, 300, 12, 12, 12, 12, 12, 12, 12, 0, 400 };
+static const int kSvMax[SV_COUNT] = { 100, 100, 100, 100, 300, 300, 100, 100, 8, 300, 12, 12, 12, 12, 12, 12, 12, 0, 400 };
 void DiscordEcho_SetSilverParam(int idx, int v) {
     if (idx < 0 || idx >= SV_COUNT) return;
     g_sv[idx] = clampi(v, kSvMin[idx], kSvMax[idx]);
@@ -130,7 +130,7 @@ static int g_cleared[NCTX];
 #define NSIL (MAX_BUFS + 1)
 static EchoCtx g_sctx[NSIL];
 static int g_sil_cleared[NSIL];
-#define SPD_LEN 32768
+#define SPD_LEN 131072
 static float g_spd[NSIL][SPD_LEN];    // تأخير مسبق للصدى الفضي
 static unsigned g_spd_w[NSIL];
 static float g_seq[NSIL][6];          // حالة موازن الـ7 نطاقات
@@ -187,7 +187,7 @@ static float silver_fdn(int idx, EchoCtx *c, float in, float fs, int ch) {
             f->d[k] = (unsigned)(sec * frate) * (unsigned)ch;
             f->gain[k] = powf(10.0f, -3.0f * sec / silver_t60());
             f->fade[k] = f->old[k] ? 0.0f : 1.0f;
-            float hs = 0.55f - 0.45f * (float)g_sv[SV_FB] / 100.0f;   // أكثر = تكرارات أكثر تبدّلاً
+            float hs = 1.4f - 1.1f * (float)g_sv[SV_FB] / 100.0f;   // أكثر = تكرارات أكثر تبدّلاً
             f->hold[k] = (unsigned)(hs * (0.5f + fdn_rand(f)) * fs);
         }
         f->hold[k]--;
@@ -488,7 +488,21 @@ static float silver_run(int idx, float in, const EchoParams *P, const SilverX *X
         }
         wet += early * P->rep_gain;
     }
-    if (P->rep) wet += silver_fdn(idx, c, y, X->fs, X->ch) * P->rep_gain * 0.45f;
+    if (P->rep) {
+        // تكرارات البداية: ثابتة وواضحة (بدون تبديل عشوائي) ثم يكمل الذيل المتبعثر
+        static const float kCt[8] = {0.0293f, 0.0431f, 0.0617f, 0.0797f, 0.1031f, 0.1277f, 0.1733f, 0.2239f};
+        float sc = (float)g_sv[SV_SCAT] / 100.0f;
+        float speed = (float)g_sv[SV_SPEED] / 100.0f;
+        int nt = g_sv[SV_TAPS];
+        float ct = 0.0f;
+        for (int k = 0; k < 8 && k < nt; k++) {
+            float t = (kCt[k] * sc + 0.03f * (float)(k + 1) * (1.0f - sc)) * speed;
+            unsigned back = (unsigned)X->pre + (unsigned)(t * X->fs / (float)X->ch) * (unsigned)X->ch;
+            if (back < SPD_LEN) ct += (0.85f - 0.07f * (float)k) * g_spd[idx][(w - back) & (SPD_LEN - 1)];
+        }
+        wet += ct * P->rep_gain * 0.7f;
+        wet += silver_fdn(idx, c, y, X->fs, X->ch) * P->rep_gain * 0.35f;
+    }
     if (P->cave) wet += rv_process(&c->rv, y, P) * P->cave_wet;
 
     // موازن 7 نطاقات (125 250 500 1k 2k 4k 8k)
