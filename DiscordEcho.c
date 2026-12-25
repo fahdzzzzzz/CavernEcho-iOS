@@ -162,6 +162,7 @@ static float silver_send(void) {
     return ((float)g_sil_level / 100.0f) * ((float)g_sv[SV_BOOST] / 100.0f);
 }
 
+#define FDN_NORM 1.0f
 static float silver_fdn(int idx, EchoCtx *c, float in, float fs, int ch) {
     SilverFdn *f = &g_fdn[idx];
     float frate = fs / (float)ch;
@@ -169,7 +170,7 @@ static float silver_fdn(int idx, EchoCtx *c, float in, float fs, int ch) {
     float step = 1.0f / (0.05f * fs);            // انتقال ناعم 50ms (بدون تغيير النبرة)
     int taps = g_sv[SV_TAPS];
     unsigned p = f->w % FDN_SEG;
-    float v[8], sum = 0.0f, out = 0.0f;
+    float v[8], sum = 0.0f, out = 0.0f, gsq = 0.0f;
 
     for (int k = 0; k < 8; k++) {
         // كل خط يقفز لتأخير عشوائي جديد بوقت مختلف، طول ما الذيل شغال
@@ -205,7 +206,13 @@ static float silver_fdn(int idx, EchoCtx *c, float in, float fs, int ch) {
         v[k] = (s + 0.08f * damp * (f->lp[k] - s)) * g;
         sum += v[k];
         if (k < taps) out += (k & 1) ? -s : s;
+        gsq += g * g;
     }
+    // تطبيع: لو الصوت مستمر (أغنية/كلام طويل) الذيل الطويل يتراكم ويصير "دمار".
+    // نقسم على تراكم الحلقة (1/(1-g²)) فيبقى مستوى الصدى ثابت مهما كان المدى.
+    float gm2 = gsq * 0.125f;
+    if (gm2 > 0.9995f) gm2 = 0.9995f;
+    out *= sqrtf(1.0f - gm2) * FDN_NORM;
 
     for (int k = 0; k < 8; k++)                  // خلط كل الخطوط ببعض
         c->line[k * FDN_SEG + p] = ((k & 2) ? -in : in) + v[k] - 0.25f * sum;
@@ -486,7 +493,7 @@ static float silver_run(int idx, float in, const EchoParams *P, const SilverX *X
             unsigned back = (unsigned)X->pre + (unsigned)(kEt[k] * X->fs / (float)X->ch) * (unsigned)X->ch;
             if (back < SPD_LEN) early += kEg[k] * g_spd[idx][(w - back) & (SPD_LEN - 1)];
         }
-        wet += early * P->rep_gain;
+        wet += early * P->rep_gain * 0.5f;
     }
     if (P->rep) {
         // تكرارات البداية: ثابتة وواضحة (بدون تبديل عشوائي) ثم يكمل الذيل المتبعثر
@@ -500,7 +507,7 @@ static float silver_run(int idx, float in, const EchoParams *P, const SilverX *X
             unsigned back = (unsigned)X->pre + (unsigned)(t * X->fs / (float)X->ch) * (unsigned)X->ch;
             if (back < SPD_LEN) ct += (0.85f - 0.07f * (float)k) * g_spd[idx][(w - back) & (SPD_LEN - 1)];
         }
-        wet += ct * P->rep_gain * 0.7f;
+        wet += ct * P->rep_gain * 0.4f;
         wet += silver_fdn(idx, c, y, X->fs, X->ch) * P->rep_gain * 0.35f;
     }
     if (P->cave) wet += rv_process(&c->rv, y, P) * P->cave_wet;
