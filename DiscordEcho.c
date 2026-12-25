@@ -133,29 +133,13 @@ static int g_sil_cleared[NSIL];
 #define SPD_LEN 262144
 static float g_spd[NSIL][SPD_LEN];    // تأخير مسبق للصدى الفضي
 static unsigned g_spd_w[NSIL];
-#define LP_LEN 131072
-static float g_lpb[NSIL][LP_LEN];     // حلقة التكرار المنتظم (تكرارات واضحة طول الذيل)
-static unsigned g_lpw[NSIL];
+#define SR_LEN 131072
+static float g_sr[NSIL][SR_LEN];      // حلقة التبعثر: تتغذى من خرج صدى الكهف
+static unsigned g_srw[NSIL];
 typedef struct { unsigned dcur, dnext, hold, rs; float xf; } TapHop;
-static TapHop g_th[NSIL][8];         // أزمنة التكرارات تتبدّل عشوائياً (التبعثر)
-static float g_lplp[NSIL][2];
+static TapHop g_th[NSIL][8];          // أزمنة التبعثر تتبدّل عشوائياً
+static float g_senv[NSIL], g_sage[NSIL];
 static float g_seq[NSIL][6];          // حالة موازن الـ7 نطاقات
-
-// ---------- التكرار العشوائي للصدى الفضي (8 خطوط تنخلط ببعض) ----------
-typedef struct {
-    unsigned d[8], old[8];      // التأخير الحالي والسابق
-    float fade[8], gain[8], ogain[8], lp[8];
-    unsigned hold[8], w, seed;
-} SilverFdn;
-static SilverFdn g_fdn[NSIL];
-#define FDN_SEG (LINE_LEN / 8)
-
-static float fdn_rand(SilverFdn *f) {           // من 0 إلى 1
-    unsigned x = f->seed ? f->seed : 0x9E3779B9u;
-    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
-    f->seed = x;
-    return (float)(x >> 8) * (1.0f / 16777216.0f);
-}
 
 // طول الذيل بالثواني من شريط "مدى الصدى": من ثانية إلى 45 ثانية (اسمياً)
 static float silver_t60(void) {
@@ -168,73 +152,14 @@ static float silver_send(void) {
     return ((float)g_sil_level / 100.0f) * ((float)g_sv[SV_BOOST] / 100.0f);
 }
 
-#define FDN_NORM 1.0f
-static float silver_fdn(int idx, EchoCtx *c, float in, float fs, int ch) {
-    SilverFdn *f = &g_fdn[idx];
-    float frate = fs / (float)ch;
-    float damp = 0.05f + 0.0085f * (float)g_sv[SV_DAMP];
-    float step = 1.0f / (0.05f * fs);            // انتقال ناعم 50ms (بدون تغيير النبرة)
-    int taps = g_sv[SV_TAPS];
-    float sc = (float)g_sv[SV_SCAT] / 100.0f;
-    float speed = 100.0f / (float)g_sv[SV_SPEED];   // سرعة أعلى = تأخيرات أقصر
-    unsigned p = f->w % FDN_SEG;
-    float v[8], sum = 0.0f, out = 0.0f, gsq = 0.0f;
-
-    for (int k = 0; k < 8; k++) {
-        // كل خط يقفز لتأخير عشوائي جديد بوقت مختلف، طول ما الذيل شغال
-        if (f->hold[k] == 0 || f->d[k] == 0) {
-            static const float kT[8] = {0.085f, 0.170f, 0.265f, 0.365f, 0.475f, 0.595f, 0.725f, 0.865f};
-                    float base = (kT[k] * sc + 0.11f * (float)(k + 1) * (1.0f - sc)) * speed;
-            float sec = base * (1.0f + sc * 0.7f * (fdn_rand(f) - 0.5f));
-            float maxs = (float)(FDN_SEG / ch - 2) / frate;
-            if (sec > maxs) sec = maxs;
-            if (sec < 0.006f) sec = 0.006f;
-            f->old[k] = f->d[k];
-            f->ogain[k] = f->gain[k];
-            f->d[k] = (unsigned)(sec * frate) * (unsigned)ch;
-            f->gain[k] = powf(10.0f, -3.0f * sec / silver_t60());
-            f->fade[k] = f->old[k] ? 0.0f : 1.0f;
-            float hs = 1.4f - 1.1f * (float)g_sv[SV_FB] / 100.0f;   // أكثر = تكرارات أكثر تبدّلاً
-            f->hold[k] = (unsigned)(hs * (0.5f + fdn_rand(f)) * fs);
-        }
-        f->hold[k]--;
-
-        const float *line = c->line + k * FDN_SEG;
-        float s = line[(p + FDN_SEG - f->d[k]) % FDN_SEG];
-        float g = f->gain[k];
-        if (f->fade[k] < 1.0f) {
-            float x = f->fade[k];
-            s = x * s + (1.0f - x) * line[(p + FDN_SEG - f->old[k]) % FDN_SEG];
-            g = x * g + (1.0f - x) * f->ogain[k];
-            f->fade[k] += step;
-        }
-        f->lp[k] += 0.4f * (s - f->lp[k]);       // تغميق خفيف للحدة فقط
-        v[k] = (s + 0.08f * damp * (f->lp[k] - s)) * g;
-        sum += v[k];
-        if (k < taps) out += (k & 1) ? -s : s;
-        gsq += g * g;
-    }
-    // تطبيع: لو الصوت مستمر (أغنية/كلام طويل) الذيل الطويل يتراكم ويصير "دمار".
-    // نقسم على تراكم الحلقة (1/(1-g²)) فيبقى مستوى الصدى ثابت مهما كان المدى.
-    float gm2 = gsq * 0.125f;
-    if (gm2 > 0.9995f) gm2 = 0.9995f;
-    out *= sqrtf(1.0f - gm2) * FDN_NORM;
-
-    for (int k = 0; k < 8; k++)                  // خلط كل الخطوط ببعض
-        c->line[k * FDN_SEG + p] = ((k & 2) ? -in : in) + v[k] - 0.25f * sum;
-    f->w = (f->w + 1u) % FDN_SEG;
-    return out;
-}
-
 static void silver_clear(int i) {
     memset(&g_sctx[i], 0, sizeof(g_sctx[i]));
-    memset(&g_fdn[i], 0, sizeof(g_fdn[i]));
     memset(g_spd[i], 0, sizeof(g_spd[i]));
     g_spd_w[i] = 0;
-    memset(g_lpb[i], 0, sizeof(g_lpb[i]));
-    g_lpw[i] = 0;
+    memset(g_sr[i], 0, sizeof(g_sr[i]));
+    g_srw[i] = 0;
     memset(g_th[i], 0, sizeof(g_th[i]));
-    g_lplp[i][0] = g_lplp[i][1] = 0.0f;
+    g_senv[i] = 0.0f; g_sage[i] = 100.0f;
     memset(g_seq[i], 0, sizeof(g_seq[i]));
     g_sil_cleared[i] = 1;
 }
@@ -439,6 +364,8 @@ typedef struct {
     float outg;        // مستوى الموازن
 } SilverX;
 
+static float echo_run(EchoCtx *c, float y, const EchoParams *P);
+
 static void silver_params(EchoParams *P, SilverX *X, float rate, UInt32 chans) {
     memset(P, 0, sizeof(*P));
     float ch = (float)chans, rs = rate / 44100.0f;
@@ -449,7 +376,7 @@ static void silver_params(EchoParams *P, SilverX *X, float rate, UInt32 chans) {
     P->wet_gain = 1.0f;   // الخرج ثابت: الشدة تتحكم بالإرسال فقط، فالذيل ما يتغير
 
     float size = 1.4f + 2.4f * r;
-    P->cave_wet = 0.6f * (float)g_sv[SV_CAVEAMT] / 100.0f;
+    P->cave_wet = 3.0f * (float)g_sv[SV_CAVEAMT] / 100.0f;   // نفس مستوى صدى الكهف
     P->damp = 0.05f + 0.0085f * (float)g_sv[SV_DAMP];
     for (int c = 0; c < RV_COMBS; c++) {
         int L = (int)((float)kCombBase[c] * rs * size) * (int)chans;
@@ -469,7 +396,28 @@ static void silver_params(EchoParams *P, SilverX *X, float rate, UInt32 chans) {
         float hz = 0.35f + 0.17f * (float)c;
         P->lfo_inc[c] = 6.2831853f * hz / (rate * ch);
     }
-    P->rep_gain = 2.4f * 0.45f * (float)g_sv[SV_REPAMT] / 100.0f;
+    // نفس صدى الكهف + Multi-Tap حق خانة الصدى: نفس الخطوط ونفس الارتداد
+    static const float kTapT[8] = {0.020f, 0.062f, 0.0925f, 0.1305f, 0.160f, 0.178f, 0.3044f, 0.3715f};
+    static const float kTapG[8] = {0.55f, 0.50f, 0.50f, 0.70f, 0.60f, 0.50f, 0.55f, 0.45f};
+    float sc = (float)g_sv[SV_SCAT] / 100.0f;
+    float tscale = (100.0f / (float)g_sv[SV_SPEED]) * (0.8f + 0.8f * r);
+    int ntap = g_sv[SV_TAPS];
+    for (int k = 0; k < 8; k++) {
+        float reg = 0.0465f * (float)(k + 1);
+        float t = (kTapT[k] * sc + reg * (1.0f - sc)) * tscale;
+        size_t d = (size_t)(t * rate) * chans;
+        if (d < 1) d = 1;
+        if (d >= LINE_LEN) d = LINE_LEN - 1;
+        P->tapD[k] = d;
+        P->tapG[k] = k < ntap ? kTapG[k] : 0.0f;
+    }
+    float tf = (float)g_sv[SV_FB] / 100.0f;
+    float fbk = 0.25f + 0.70f * tf + 0.03f * r;
+    if (fbk > 0.98f) fbk = 0.98f;
+    P->fbk = fbk;
+    P->rep_gain = 1.2f * 0.45f * (float)g_sv[SV_REPAMT] / 100.0f;
+    P->eq_a1 = P->eq_a2 = 0.1f;
+    P->eq_gl = P->eq_gm = P->eq_gh = 1.0f;
 
     X->fs = rate * ch;
     X->ch = (int)chans;
@@ -494,84 +442,66 @@ static float silver_run(int idx, float in, const EchoParams *P, const SilverX *X
     float y = X->pre ? g_spd[idx][(w - (unsigned)X->pre) & (SPD_LEN - 1)] : in;
     g_spd_w[idx] = w + 1;
 
-    float wet = 0.0f;
-    if (P->rep) {
-        // حلقة Multi-Tap: عدة تكرارات بأزمنة غير منتظمة (نسب غير متناسبة) مع ارتداد،
-        // فتتبعثر وتتوالد تكرارات جديدة بدون إيقاع ثابت، وتستمر لين نهاية الذيل.
-        {
-            static const float kRb[8] = {1.00f, 1.37f, 1.91f, 2.43f, 3.11f, 3.67f, 4.29f, 4.93f};
-            float rate = X->fs / (float)X->ch;
-            float L = 0.045f * 100.0f / (float)g_sv[SV_SPEED];   // سرعة أعلى = تكرارات أسرع
-            if (L < 0.012f) L = 0.012f;
-            if (L > 0.14f) L = 0.14f;
-            float sc2 = (float)g_sv[SV_SCAT] / 100.0f;
-            int nt2 = g_sv[SV_TAPS]; if (nt2 < 1) nt2 = 1; if (nt2 > 8) nt2 = 8;
-            unsigned lw = g_lpw[idx];
-            float direct = 0.0f, tp[8], dbk[2] = {0.0f, 0.0f}, wsum = 0.0f, tsum = 0.0f, wfb = 0.0f, avgd = 0.0f;
-            for (int k = 0; k < nt2; k++) {
-                float r = (float)(k + 1) * (1.0f - sc2) + kRb[k] * sc2;
-                unsigned chn = (unsigned)X->ch;
-                unsigned db = (unsigned)(L * r * rate) * chn;
-                if (db >= LP_LEN / 2) db = (LP_LEN / 2 - chn) / chn * chn;
-                if (db < chn) db = chn;
-                if (k < 2) dbk[k] = (float)db;
-                TapHop *h = &g_th[idx][k];
-                if (h->rs == 0) h->rs = 2463534242u + 7919u * (unsigned)(idx * 8 + k + 1);
-                if (h->dcur == 0) { h->dcur = h->dnext = db; }
-                if (sc2 < 0.001f) {                      // بدون تبعثر: أزمنة ثابتة
-                    h->dcur = h->dnext = db; h->xf = 0.0f; h->hold = 0;
-                } else {
-                    if (h->xf > 0.0f) {
-                        h->xf += 1.0f / (0.03f * X->fs);
-                        if (h->xf >= 1.0f) { h->dcur = h->dnext; h->xf = 0.0f; }
-                    } else if (h->hold == 0) {
-                        h->rs ^= h->rs << 13; h->rs ^= h->rs >> 17; h->rs ^= h->rs << 5;
-                        float u1 = (float)(h->rs & 0xFFFF) / 65535.0f;
-                        h->rs ^= h->rs << 13; h->rs ^= h->rs >> 17; h->rs ^= h->rs << 5;
-                        float u2 = (float)(h->rs & 0xFFFF) / 65535.0f;
-                        float dn = (float)db * (1.0f + sc2 * 0.9f * (2.0f * u1 - 1.0f));
-                        unsigned dd = ((unsigned)dn / chn) * chn;
-                        if (dd < chn) dd = chn;
-                        if (dd >= LP_LEN / 2) dd = (LP_LEN / 2 - chn) / chn * chn;
-                        h->dnext = dd; h->xf = 1e-6f;
-                        h->hold = (unsigned)((0.18f + 0.5f * u2) * X->fs);
-                    }
-                    if (h->hold) h->hold--;
-                }
-                float xf = h->xf;
-                float wk = 1.0f / (1.0f + 0.18f * (float)k);
-                float a0 = g_lpb[idx][(lw - h->dcur) & (LP_LEN - 1)];
-                float a1 = xf > 0.0f ? g_lpb[idx][(lw - h->dnext) & (LP_LEN - 1)] : 0.0f;
-                tp[k] = ((1.0f - xf) * a0 + xf * a1) * wk;
-                unsigned b0 = (unsigned)X->pre + h->dcur, b1 = (unsigned)X->pre + h->dnext;
-                float s0 = b0 < SPD_LEN ? g_spd[idx][(w - b0) & (SPD_LEN - 1)] : 0.0f;
-                float s1 = (xf > 0.0f && b1 < SPD_LEN) ? g_spd[idx][(w - b1) & (SPD_LEN - 1)] : 0.0f;
-                direct += wk * ((1.0f - xf) * s0 + xf * s1);   // تكرار مباشر: واضح وبدون قص
-                wsum += wk; tsum += tp[k]; avgd += wk * L * r;
-            }
-            avgd = L * (0.6f * ((float)(1) * (1.0f - sc2) + kRb[0] * sc2) + 0.4f * ((float)(2) * (1.0f - sc2) + kRb[1] * sc2));
-            float g = powf(10.0f, -3.0f * avgd / silver_t60());
-            if (g > 0.97f) g = 0.97f;
-            // الارتداد من تكرارين فقط: التكرارات تبقى منفصلة وواضحة (ما تتحول لضباب) وتدوم لين النهاية
-            // الارتداد بأزمنة ثابتة (ما تتبدّل) عشان السلسلة ما تنقطع؛ التبعثر يطلع من التكرارات المباشرة
-            unsigned fd1 = nt2 > 1 ? (unsigned)dbk[1] : (unsigned)dbk[0];
-            float raw0 = g_lpb[idx][(lw - (unsigned)dbk[0]) & (LP_LEN - 1)];
-            float raw1 = g_lpb[idx][(lw - fd1) & (LP_LEN - 1)];
-            float fbk = g * (0.85f * raw0 + 0.15f * raw1);
-            int ci = (int)(lw % (unsigned)X->ch); if (ci > 1) ci = 1;
-            float la = 1.0f - expf(-6.2831853f * 4500.0f / rate);
-            float lin = powf(1.0f - g * g, 0.12f);
-            g_lplp[idx][ci] += la * ((y * lin + fbk) - g_lplp[idx][ci]);
-            g_lpb[idx][lw & (LP_LEN - 1)] = g_lplp[idx][ci];
-            g_lpw[idx] = lw + 1;
-            wfb = tsum / wsum;
-            wet += (direct * 0.9f / wsum * 1.6f + wfb * 3.2f) * P->rep_gain;
-        }
-        wet += silver_fdn(idx, c, y, X->fs, X->ch) * P->rep_gain * 0.05f;
-    }
-    if (P->cave) wet += rv_process(&c->rv, y, P) * P->cave_wet;
+    // نفس محرك صدى الكهف (خطوط Multi-Tap + ارتداد + كهف)
+    float wet = echo_run(c, y, P);
 
-    // موازن 7 نطاقات (125 250 500 1k 2k 4k 8k)
+    // تبعثر يزداد مع الوقت: كل ما طال الذيل تتوالد تكرارات أكثر وأكثر عشوائية
+    {
+        static const float kS[8] = {0.045f, 0.083f, 0.131f, 0.190f, 0.270f, 0.370f, 0.500f, 0.660f};
+        float rate = X->fs / (float)X->ch;
+        float sc2 = (float)g_sv[SV_SCAT] / 100.0f;
+        float a = in < 0 ? -in : in;
+        float *env = &g_senv[idx], *age = &g_sage[idx];
+        if (a > *env) *env = a; else *env += (a - *env) * (1.0f / (0.3f * X->fs));
+        if (*env > 0.004f) *age = 0.0f; else *age += 1.0f / X->fs;
+        float t60 = silver_t60();
+        float ramp = *age / (0.5f * t60);
+        if (ramp > 1.0f) ramp = 1.0f;
+        float amount = sc2 * (0.25f + 0.75f * ramp);       // يزيد مع طول الذيل
+        float speed = 100.0f / (float)g_sv[SV_SPEED];
+        unsigned sw = g_srw[idx], chn = (unsigned)X->ch;
+        float sout = 0.0f, wsum = 0.0f;
+        for (int k = 0; k < 8; k++) {
+            unsigned db = (unsigned)(kS[k] * speed * rate) * chn;
+            if (db >= SR_LEN / 2) db = (SR_LEN / 2 - chn) / chn * chn;
+            if (db < chn) db = chn;
+            TapHop *h = &g_th[idx][k];
+            if (h->rs == 0) h->rs = 2463534242u + 7919u * (unsigned)(idx * 8 + k + 1);
+            if (h->dcur == 0) h->dcur = h->dnext = db;
+            if (sc2 < 0.001f) { h->dcur = h->dnext = db; h->xf = 0.0f; h->hold = 0; }
+            else {
+                if (h->xf > 0.0f) {
+                    h->xf += 1.0f / (0.03f * X->fs);
+                    if (h->xf >= 1.0f) { h->dcur = h->dnext; h->xf = 0.0f; }
+                } else if (h->hold == 0) {
+                    h->rs ^= h->rs << 13; h->rs ^= h->rs >> 17; h->rs ^= h->rs << 5;
+                    float u1 = (float)(h->rs & 0xFFFF) / 65535.0f;
+                    h->rs ^= h->rs << 13; h->rs ^= h->rs >> 17; h->rs ^= h->rs << 5;
+                    float u2 = (float)(h->rs & 0xFFFF) / 65535.0f;
+                    float dn = (float)db * (1.0f + 0.85f * sc2 * (2.0f * u1 - 1.0f));
+                    unsigned dd = ((unsigned)dn / chn) * chn;
+                    if (dd < chn) dd = chn;
+                    if (dd >= SR_LEN / 2) dd = (SR_LEN / 2 - chn) / chn * chn;
+                    h->dnext = dd; h->xf = 1e-6f;
+                    h->hold = (unsigned)((0.15f + 0.45f * u2) * X->fs);
+                }
+                if (h->hold) h->hold--;
+            }
+            float xf = h->xf;
+            float v0 = g_sr[idx][(sw - h->dcur) & (SR_LEN - 1)];
+            float v1 = xf > 0.0f ? g_sr[idx][(sw - h->dnext) & (SR_LEN - 1)] : 0.0f;
+            float wk = 1.0f / (1.0f + 0.15f * (float)k);
+            sout += wk * ((1.0f - xf) * v0 + xf * v1);
+            wsum += wk;
+        }
+        sout /= wsum;
+        g_sr[idx][sw & (SR_LEN - 1)] = wet + 0.45f * sc2 * sout;   // ارتداد: تتوالد التكرارات وتزيد كثافتها
+        g_srw[idx] = sw + 1;
+        float lvl = (float)g_sv[SV_REPAMT] / 100.0f;
+        if (lvl > 1.5f) lvl = 1.5f;
+        wet += sout * amount * 1.6f * lvl;
+    }
+
     float *st = g_seq[idx], lp[6], out = 0.0f, prev = 0.0f;
     for (int i = 0; i < 6; i++) {
         st[i] += X->eq_a[i] * (wet - st[i]);
