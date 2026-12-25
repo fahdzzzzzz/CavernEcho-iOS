@@ -136,6 +136,8 @@ static unsigned g_spd_w[NSIL];
 #define LP_LEN 131072
 static float g_lpb[NSIL][LP_LEN];     // حلقة التكرار المنتظم (تكرارات واضحة طول الذيل)
 static unsigned g_lpw[NSIL];
+typedef struct { unsigned dcur, dnext, hold, rs; float xf; } TapHop;
+static TapHop g_th[NSIL][8];         // أزمنة التكرارات تتبدّل عشوائياً (التبعثر)
 static float g_lplp[NSIL][2];
 static float g_seq[NSIL][6];          // حالة موازن الـ7 نطاقات
 
@@ -231,6 +233,7 @@ static void silver_clear(int i) {
     g_spd_w[i] = 0;
     memset(g_lpb[i], 0, sizeof(g_lpb[i]));
     g_lpw[i] = 0;
+    memset(g_th[i], 0, sizeof(g_th[i]));
     g_lplp[i][0] = g_lplp[i][1] = 0.0f;
     memset(g_seq[i], 0, sizeof(g_seq[i]));
     g_sil_cleared[i] = 1;
@@ -504,13 +507,45 @@ static float silver_run(int idx, float in, const EchoParams *P, const SilverX *X
             float sc2 = (float)g_sv[SV_SCAT] / 100.0f;
             int nt2 = g_sv[SV_TAPS]; if (nt2 < 1) nt2 = 1; if (nt2 > 8) nt2 = 8;
             unsigned lw = g_lpw[idx];
-            float tp[8], wsum = 0.0f, tsum = 0.0f, wfb = 0.0f, avgd = 0.0f;
+            float direct = 0.0f, tp[8], wsum = 0.0f, tsum = 0.0f, wfb = 0.0f, avgd = 0.0f;
             for (int k = 0; k < nt2; k++) {
                 float r = (float)(k + 1) * (1.0f - sc2) + kRb[k] * sc2;
-                unsigned d = (unsigned)(L * r * rate) * (unsigned)X->ch;
-                if (d >= LP_LEN) d = LP_LEN - (unsigned)X->ch;
+                unsigned chn = (unsigned)X->ch;
+                unsigned db = (unsigned)(L * r * rate) * chn;
+                if (db >= LP_LEN / 2) db = (LP_LEN / 2 - chn) / chn * chn;
+                if (db < chn) db = chn;
+                TapHop *h = &g_th[idx][k];
+                if (h->rs == 0) h->rs = 2463534242u + 7919u * (unsigned)(idx * 8 + k + 1);
+                if (h->dcur == 0) { h->dcur = h->dnext = db; }
+                if (sc2 < 0.001f) {                      // بدون تبعثر: أزمنة ثابتة
+                    h->dcur = h->dnext = db; h->xf = 0.0f; h->hold = 0;
+                } else {
+                    if (h->xf > 0.0f) {
+                        h->xf += 1.0f / (0.03f * X->fs);
+                        if (h->xf >= 1.0f) { h->dcur = h->dnext; h->xf = 0.0f; }
+                    } else if (h->hold == 0) {
+                        h->rs ^= h->rs << 13; h->rs ^= h->rs >> 17; h->rs ^= h->rs << 5;
+                        float u1 = (float)(h->rs & 0xFFFF) / 65535.0f;
+                        h->rs ^= h->rs << 13; h->rs ^= h->rs >> 17; h->rs ^= h->rs << 5;
+                        float u2 = (float)(h->rs & 0xFFFF) / 65535.0f;
+                        float dn = (float)db * (1.0f + sc2 * 0.9f * (2.0f * u1 - 1.0f));
+                        unsigned dd = ((unsigned)dn / chn) * chn;
+                        if (dd < chn) dd = chn;
+                        if (dd >= LP_LEN / 2) dd = (LP_LEN / 2 - chn) / chn * chn;
+                        h->dnext = dd; h->xf = 1e-6f;
+                        h->hold = (unsigned)((0.18f + 0.5f * u2) * X->fs);
+                    }
+                    if (h->hold) h->hold--;
+                }
+                float xf = h->xf;
                 float wk = 1.0f / (1.0f + 0.18f * (float)k);
-                tp[k] = g_lpb[idx][(lw - d) & (LP_LEN - 1)] * wk;
+                float a0 = g_lpb[idx][(lw - h->dcur) & (LP_LEN - 1)];
+                float a1 = xf > 0.0f ? g_lpb[idx][(lw - h->dnext) & (LP_LEN - 1)] : 0.0f;
+                tp[k] = ((1.0f - xf) * a0 + xf * a1) * wk;
+                unsigned b0 = (unsigned)X->pre + h->dcur, b1 = (unsigned)X->pre + h->dnext;
+                float s0 = b0 < SPD_LEN ? g_spd[idx][(w - b0) & (SPD_LEN - 1)] : 0.0f;
+                float s1 = (xf > 0.0f && b1 < SPD_LEN) ? g_spd[idx][(w - b1) & (SPD_LEN - 1)] : 0.0f;
+                direct += wk * ((1.0f - xf) * s0 + xf * s1);   // تكرار مباشر: واضح وبدون قص
                 wsum += wk; tsum += tp[k]; avgd += wk * L * r;
             }
             avgd /= wsum;
@@ -518,15 +553,15 @@ static float silver_run(int idx, float in, const EchoParams *P, const SilverX *X
             if (g > 0.97f) g = 0.97f;
             float fbk = g * tsum / wsum;
             int ci = (int)(lw % (unsigned)X->ch); if (ci > 1) ci = 1;
-            float la = 1.0f - expf(-6.2831853f * 3500.0f / rate);
+            float la = 1.0f - expf(-6.2831853f * 4500.0f / rate);
             float lin = powf(1.0f - g * g, 0.25f);
             g_lplp[idx][ci] += la * ((y * lin + fbk) - g_lplp[idx][ci]);
             g_lpb[idx][lw & (LP_LEN - 1)] = g_lplp[idx][ci];
             g_lpw[idx] = lw + 1;
             wfb = tsum / wsum;
-            wet += wfb * P->rep_gain * 4.0f;
+            wet += (direct * 0.9f / wsum * 2.2f + wfb * 2.0f) * P->rep_gain;
         }
-        wet += silver_fdn(idx, c, y, X->fs, X->ch) * P->rep_gain * 0.12f;
+        wet += silver_fdn(idx, c, y, X->fs, X->ch) * P->rep_gain * 0.05f;
     }
     if (P->cave) wet += rv_process(&c->rv, y, P) * P->cave_wet;
 
