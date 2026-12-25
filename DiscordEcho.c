@@ -85,12 +85,12 @@ void DiscordEcho_SetSilverLevel(int v) { g_sil_level = clampi(v, 0, 100); }
 
 // إعدادات الصدى الفضي الكاملة (مستقلة عن الكهف)
 enum { SV_RANGE, SV_CAVEAMT, SV_DAMP, SV_MOD, SV_REPAMT, SV_SPEED, SV_FB, SV_SCAT, SV_TAPS, SV_PRE,
-       SV_EQ0, SV_EQ1, SV_EQ2, SV_EQ3, SV_EQ4, SV_EQ5, SV_EQ6, SV_OUT, SV_BOOST, SV_COUNT };
+       SV_EQ0, SV_EQ1, SV_EQ2, SV_EQ3, SV_EQ4, SV_EQ5, SV_EQ6, SV_OUT, SV_BOOST, SV_LATE, SV_COUNT };
 // الموازن بالـ dB (من -12 إلى +12، والعادي 0). SV_OUT = مستوى الموازن من 0 إلى -24 dB.
-static volatile int g_sv[SV_COUNT] = { 50, 100, 55, 50, 100, 100, 80, 100, 8, 0,
-                                       0, 0, 0, 0, 0, 0, 0, 0, 100 };
-static const int kSvMin[SV_COUNT] = { 0, 0, 0, 0, 0, 35, 0, 0, 1, 0, -12, -12, -12, -12, -12, -12, -12, -24, 100 };
-static const int kSvMax[SV_COUNT] = { 100, 100, 100, 100, 300, 250, 100, 100, 8, 300, 12, 12, 12, 12, 12, 12, 12, 0, 400 };
+static volatile int g_sv[SV_COUNT] = { 60, 100, 40, 50, 100, 100, 60, 100, 8, 0,
+                                       0, 0, 0, 0, 0, 0, 0, 0, 100, 0 };
+static const int kSvMin[SV_COUNT] = { 0, 0, 0, 0, 0, 50, 0, 0, 1, 0, -12, -12, -12, -12, -12, -12, -12, -24, 100, 0 };
+static const int kSvMax[SV_COUNT] = { 100, 100, 100, 100, 300, 300, 100, 100, 8, 300, 12, 12, 12, 12, 12, 12, 12, 0, 400, 100 };
 void DiscordEcho_SetSilverParam(int idx, int v) {
     if (idx < 0 || idx >= SV_COUNT) return;
     g_sv[idx] = clampi(v, kSvMin[idx], kSvMax[idx]);
@@ -386,12 +386,15 @@ static void silver_params(EchoParams *P, SilverX *X, float rate, UInt32 chans) {
     }
     float mean = 0.0f;
     for (int c = 0; c < RV_COMBS; c++) mean += (float)P->clen[c] / (float)RV_COMBS;
-    P->cave_fb = powf(10.0f, -3.0f * mean / (rate * ch) / silver_t60());
+    (void)mean;
+    float fbc = 0.84f + 0.152f * powf(r, 0.6f);   // نفس صدى الكهف المسكون بالضبط
+    if (fbc > 0.994f) fbc = 0.994f;
+    P->cave_fb = fbc;
     for (int a = 0; a < RV_APS; a++) {
         int L = (int)((float)kApBase[a] * rs) * (int)chans;
         P->alen[a] = L < 1 ? 1 : (L >= RV_AP_MAX ? RV_AP_MAX - 1 : L);
     }
-    P->mod_depth = (float)g_sv[SV_MOD] / 100.0f * 8.0f * ch;
+    P->mod_depth = (float)g_sv[SV_MOD] / 100.0f * 24.0f * ch;
     for (int c = 0; c < RV_COMBS; c++) {
         float hz = 0.35f + 0.17f * (float)c;
         P->lfo_inc[c] = 6.2831853f * hz / (rate * ch);
@@ -400,7 +403,7 @@ static void silver_params(EchoParams *P, SilverX *X, float rate, UInt32 chans) {
     static const float kTapT[8] = {0.020f, 0.062f, 0.0925f, 0.1305f, 0.160f, 0.178f, 0.3044f, 0.3715f};
     static const float kTapG[8] = {0.55f, 0.50f, 0.50f, 0.70f, 0.60f, 0.50f, 0.55f, 0.45f};
     float sc = (float)g_sv[SV_SCAT] / 100.0f;
-    float tscale = (100.0f / (float)g_sv[SV_SPEED]) * (0.8f + 0.8f * r);
+    float tscale = ((float)g_sv[SV_SPEED] / 100.0f) * (0.8f + 0.8f * r);
     int ntap = g_sv[SV_TAPS];
     for (int k = 0; k < 8; k++) {
         float reg = 0.0465f * (float)(k + 1);
@@ -446,7 +449,7 @@ static float silver_run(int idx, float in, const EchoParams *P, const SilverX *X
     float wet = echo_run(c, y, P);
 
     // تبعثر يزداد مع الوقت: كل ما طال الذيل تتوالد تكرارات أكثر وأكثر عشوائية
-    {
+    if (g_sv[SV_LATE] > 0) {
         static const float kS[8] = {0.045f, 0.083f, 0.131f, 0.190f, 0.270f, 0.370f, 0.500f, 0.660f};
         float rate = X->fs / (float)X->ch;
         float sc2 = (float)g_sv[SV_SCAT] / 100.0f;
@@ -457,8 +460,9 @@ static float silver_run(int idx, float in, const EchoParams *P, const SilverX *X
         float t60 = silver_t60();
         float ramp = *age / (0.5f * t60);
         if (ramp > 1.0f) ramp = 1.0f;
-        float amount = sc2 * (0.25f + 0.75f * ramp);       // يزيد مع طول الذيل
-        float speed = 100.0f / (float)g_sv[SV_SPEED];
+        float lateAmt = (float)g_sv[SV_LATE] / 100.0f;
+        float amount = lateAmt * (0.25f + 0.75f * ramp);   // يزيد مع طول الذيل (اختياري، الافتراضي صفر)
+        float speed = (float)g_sv[SV_SPEED] / 100.0f;
         unsigned sw = g_srw[idx], chn = (unsigned)X->ch;
         float sout = 0.0f, wsum = 0.0f;
         for (int k = 0; k < 8; k++) {
