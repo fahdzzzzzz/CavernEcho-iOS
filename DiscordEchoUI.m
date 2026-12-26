@@ -72,9 +72,8 @@ extern void  DiscordEcho_ResetAll(void);
 // أرقام إعدادات الصدى الفضي (نفس ترتيب ملف الصوت)
 #define SVSET(N, IDX) static void sv_set_##N(int v) { DiscordEcho_SetSilverParam(IDX, v); }
 SVSET(range, 0) SVSET(caveamt, 1) SVSET(damp, 2) SVSET(mod, 3) SVSET(repamt, 4)
-SVSET(speed, 5) SVSET(fb, 6) SVSET(scat, 7) SVSET(taps, 8) SVSET(pre, 9)
-SVSET(eq0, 10) SVSET(eq1, 11) SVSET(eq2, 12) SVSET(eq3, 13) SVSET(eq4, 14) SVSET(eq5, 15) SVSET(eq6, 16)
-SVSET(out, 17) SVSET(boost, 18) SVSET(late, 19)
+SVSET(speed, 5) SVSET(fb, 6) SVSET(scat, 7) SVSET(boost, 8) SVSET(eqlof, 9)
+SVSET(eqhif, 10) SVSET(eqlo, 11) SVSET(eqmid, 12) SVSET(eqhi, 13)
 
 static NSString *const kModeKey  = @"DiscordEchoMode";
 static NSString *const kPitchKey = @"DiscordEchoPitch";
@@ -113,8 +112,8 @@ enum {
     S_GAIN, S_MUSVOL, S_MONVOL, S_SELFVOL,
     S_SILVER,
     S_SV_RANGE, S_SV_CAVEAMT, S_SV_DAMP, S_SV_MOD,
-    S_SV_REPAMT, S_SV_SPEED, S_SV_FB, S_SV_SCAT, S_SV_TAPS, S_SV_PRE,
-    S_SV_EQ0, S_SV_EQ1, S_SV_EQ2, S_SV_EQ3, S_SV_EQ4, S_SV_EQ5, S_SV_EQ6, S_SV_OUT, S_SV_BOOST, S_SV_LATE,
+    S_SV_REPAMT, S_SV_SPEED, S_SV_FB, S_SV_SCAT, S_SV_BOOST,
+    S_SV_EQLOF, S_SV_EQHIF, S_SV_EQLO, S_SV_EQMID, S_SV_EQHI,
     S_COUNT
 };
 
@@ -138,27 +137,21 @@ static const SliderSpec kSliders[S_COUNT] = {
     [S_MUSVOL]   = { @"مستوى الأغنية",         @"%",    @"DiscordEchoMusicVol", 0, 200, 100, DiscordEcho_MusicSetVolume,  nil },
     [S_MONVOL]   = { @"مستوى سماعك للأغنية",   @"%",    @"DiscordEchoMonVol",  0, 200, 100, DiscordEcho_SetMonitorVolume, nil },
     [S_SELFVOL]  = { @"مستوى سماعك لصوتك",     @"%",    @"DiscordEchoSelfVol", 0, 200, 100, DiscordEcho_SetSelfMonitorVolume, nil },
-    [S_SILVER]   = { @"شدة الصدى الفضي", @"", @"DiscordEchoSilverLevel4", 0, 100, 100, DiscordEcho_SetSilverLevel, @"الشدة: 0 (الذيل يكمل)" },
-    [S_SV_RANGE]   = { @"مدى الصدى (طول الذيل)",   @"",    @"DiscordEchoSvRange5",  0, 100,  60, sv_set_range,   nil },
-    [S_SV_CAVEAMT] = { @"شدة الكهف",               @"",    @"DiscordEchoSvCaveAmt", 0, 100, 100, sv_set_caveamt, @"الكهف: متوقف" },
-    [S_SV_DAMP]    = { @"تغميق الذيل",             @"",    @"DiscordEchoSvDamp2",   0, 100,  40, sv_set_damp,    nil },
-    [S_SV_MOD]     = { @"تنعيم الموجة",            @"",    @"DiscordEchoSvMod",     0, 100,  50, sv_set_mod,     nil },
-    [S_SV_REPAMT]  = { @"شدة التكرار (Multi-Tap)", @"",    @"DiscordEchoSvRepAmt2", 0, 300, 100, sv_set_repamt,  @"التكرار: متوقف" },
-    [S_SV_SPEED]   = { @"تردد التكرار (Multi-Tap)", @"%", @"DiscordEchoSvSpeed5",  50, 300,  100, sv_set_speed,   nil },
-    [S_SV_FB]      = { @"عدد التكرارات", @"",   @"DiscordEchoSvFb2",     0, 100,  60, sv_set_fb,      nil },
-    [S_SV_SCAT]    = { @"التبعثر",                 @"",    @"DiscordEchoSvScat",    0, 100, 100, sv_set_scat,    nil },
-    [S_SV_TAPS]    = { @"عدد النقرات الفعالة (1-8)", @"",  @"DiscordEchoSvTaps",    1,   8,   8, sv_set_taps,    nil },
-    [S_SV_PRE]     = { @"تأخير بداية الصدى",       @" ms", @"DiscordEchoSvPre",     0, 300,   0, sv_set_pre,     nil },
-    [S_SV_EQ0]     = { @"125 Hz",                  @" dB", @"DiscordEchoSvEqDb0", -12, 12, 0, sv_set_eq0, nil },
-    [S_SV_EQ1]     = { @"250 Hz",                  @" dB", @"DiscordEchoSvEqDb1", -12, 12, 0, sv_set_eq1, nil },
-    [S_SV_EQ2]     = { @"500 Hz",                  @" dB", @"DiscordEchoSvEqDb2", -12, 12, 0, sv_set_eq2, nil },
-    [S_SV_EQ3]     = { @"1 kHz",                   @" dB", @"DiscordEchoSvEqDb3", -12, 12, 0, sv_set_eq3, nil },
-    [S_SV_EQ4]     = { @"2 kHz",                   @" dB", @"DiscordEchoSvEqDb4", -12, 12, 0, sv_set_eq4, nil },
-    [S_SV_EQ5]     = { @"4 kHz",                   @" dB", @"DiscordEchoSvEqDb5", -12, 12, 0, sv_set_eq5, nil },
-    [S_SV_EQ6]     = { @"8 kHz",                   @" dB", @"DiscordEchoSvEqDb6", -12, 12, 0, sv_set_eq6, nil },
-    [S_SV_LATE]    = { @"تبعثر آخر الذيل (إضافي)", @"",   @"DiscordEchoSvLate",    0, 100,   0, sv_set_late,    nil },
-    [S_SV_BOOST]   = { @"مضخّم الصدى الفضي",       @"%",   @"DiscordEchoSvBoost2",  100, 400, 100, sv_set_boost,  nil },
-    [S_SV_OUT]     = { @"مستوى الموازن (Level)",   @" dB", @"DiscordEchoSvOut",     -24,   0,   0, sv_set_out,    nil },
+    [S_SILVER]     = { @"شدة الصدى",             @"",     @"DiscordEchoSCLevel",   0, 100,  50, DiscordEcho_SetSilverLevel, @"الصدى: متوقف" },
+    [S_SV_BOOST]   = { @"مضخّم الصدى",           @"%",    @"DiscordEchoSCBoost", 100, 400, 100, sv_set_boost,   nil },
+    [S_SV_RANGE]   = { @"مدى الصدى (الأقصى ≈ 40 ث)", @"", @"DiscordEchoSCRange",   0, 100,  60, sv_set_range,   nil },
+    [S_SV_CAVEAMT] = { @"شدة الكهف",             @"",     @"DiscordEchoSCCaveAmt", 0, 100, 100, sv_set_caveamt, nil },
+    [S_SV_DAMP]    = { @"تغميق الذيل",           @"",     @"DiscordEchoSCDamp",    0, 100,  40, sv_set_damp,    nil },
+    [S_SV_MOD]     = { @"تنعيم الموجة",          @"",     @"DiscordEchoSCMod",     0, 100,  50, sv_set_mod,     nil },
+    [S_SV_REPAMT]  = { @"شدة التكرار",           @"",     @"DiscordEchoSCRepAmt",  0, 100, 100, sv_set_repamt,  nil },
+    [S_SV_SPEED]   = { @"تردد التكرار (Multi-Tap)", @"%", @"DiscordEchoSCTapSpeed", 50, 300, 100, sv_set_speed, nil },
+    [S_SV_FB]      = { @"عدد التكرارات",         @"",     @"DiscordEchoSCTapFb",   0, 100,  60, sv_set_fb,      nil },
+    [S_SV_SCAT]    = { @"التبعثر",               @"",     @"DiscordEchoSCTapScat", 0, 100, 100, sv_set_scat,    nil },
+    [S_SV_EQLOF]   = { @"حد الجهير",             @" Hz",  @"DiscordEchoSCEqLoF",  60, 800, 200, sv_set_eqlof,   nil },
+    [S_SV_EQHIF]   = { @"حد الحاد",              @" Hz",  @"DiscordEchoSCEqHiF", 1500, 9000, 3500, sv_set_eqhif, nil },
+    [S_SV_EQLO]    = { @"الجهير",                @"%",    @"DiscordEchoSCEqLo",    0, 200, 100, sv_set_eqlo,    nil },
+    [S_SV_EQMID]   = { @"الوسط",                 @"%",    @"DiscordEchoSCEqMid",   0, 200, 100, sv_set_eqmid,   nil },
+    [S_SV_EQHI]    = { @"الحاد",                 @"%",    @"DiscordEchoSCEqHi",    0, 200, 100, sv_set_eqhi,    nil },
 };
 
 typedef struct {
@@ -2864,28 +2857,20 @@ static void echo_cam_hook_known(void) {
     y = [self addHeader:@"🪩 صدى فضي (كريتف)" to:tabSilver y:y];
     [self addToggle:T_SILVER to:tabSilver x:16 y:y width:w];
     y += 42;
+    y = [self addHint:@"نسخة من «👻 كهف مسكون» بإعدادات مستقلة. إذا شغّلتها مع صدى الكهف ينجمع الصوتين." to:tabSilver y:y height:36];
+
+    y = [self addHeader:@"🔊 عام" to:tabSilver y:y];
     y = [self addSlider:S_SILVER to:tabSilver y:y];
     y = [self addSlider:S_SV_BOOST to:tabSilver y:y];
-    y = [self addSlider:S_SV_LATE to:tabSilver y:y];
-    y = [self addHint:@"الشدة تتحكم بكمية الصوت الداخل للصدى، والمضخّم شريط مستقل. لو نزلت الشدة يبقى الذيل يخبو لحاله. الأغاني تمر على الصدى الفضي أيضاً." to:tabSilver y:y height:36];
-
-    y = [self addHeader:@"🔁 التكرار المبعثر (Multi-Tap)" to:tabSilver y:y];
-    y = [self addSlider:S_SV_REPAMT to:tabSilver y:y];
-    y = [self addSlider:S_SV_SPEED to:tabSilver y:y];
-    y = [self addSlider:S_SV_FB to:tabSilver y:y];
-    y = [self addSlider:S_SV_SCAT to:tabSilver y:y];
-    y = [self addSlider:S_SV_TAPS to:tabSilver y:y];
-    y = [self addSlider:S_SV_PRE to:tabSilver y:y];
 
     y = [self addHeader:@"👻 الكهف والمدى" to:tabSilver y:y];
-    y = [self addSlider:S_SV_RANGE to:tabSilver y:y];
-    y = [self addSlider:S_SV_CAVEAMT to:tabSilver y:y];
-    y = [self addSlider:S_SV_DAMP to:tabSilver y:y];
-    y = [self addSlider:S_SV_MOD to:tabSilver y:y];
+    for (int i = S_SV_RANGE; i <= S_SV_MOD; i++) y = [self addSlider:i to:tabSilver y:y];
 
-    y = [self addHeader:@"🎚️ موازن الصدى (7 نطاقات، dB)" to:tabSilver y:y];
-    y = [self addSlider:S_SV_OUT to:tabSilver y:y];
-    for (int i = S_SV_EQ0; i <= S_SV_EQ6; i++) y = [self addSlider:i to:tabSilver y:y];
+    y = [self addHeader:@"🔁 التكرار (Multi-Tap)" to:tabSilver y:y];
+    for (int i = S_SV_REPAMT; i <= S_SV_SCAT; i++) y = [self addSlider:i to:tabSilver y:y];
+
+    y = [self addHeader:@"🎚️ موازن الصدى" to:tabSilver y:y];
+    for (int i = S_SV_EQLOF; i <= S_SV_EQHI; i++) y = [self addSlider:i to:tabSilver y:y];
 
     [tabSilver addSubview:[self makeButton:@"↺ رجّع إعدادات الصدى الفضي الافتراضية"
                                      frame:CGRectMake(16, y + 4, w, 34) tag:0 action:@selector(resetSilver)]];
@@ -3385,7 +3370,7 @@ static void echo_cam_hook_known(void) {
 }
 
 - (void)resetSilver {
-    for (int i = S_SILVER; i <= S_SV_LATE; i++) [self setSpec:i to:kSliders[i].def];
+    for (int i = S_SILVER; i <= S_SV_EQHI; i++) [self setSpec:i to:kSliders[i].def];
 }
 
 - (void)applyEqPreset:(NSInteger)i {
