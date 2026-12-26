@@ -44,14 +44,28 @@ static volatile int   g_robot = 0;
 static volatile int   g_voice_mute = 0;
 static volatile int   g_mic_mute_fast = 0; // زر الكتم السريع الجديد
 static volatile float g_peak  = 0.0f;
-static volatile int   g_sil_on = 0;     // صدى فضي (كريتف)
-static volatile int   g_sil_level = 100; // شدة الصدى الفضي 0..100
 
 static volatile int   g_selfmon = 0;
 static volatile int   g_selfmon_vol = 100;
 static volatile unsigned g_render_count = 0;
 
 static int clampi(int v, int a, int b) { return v < a ? a : (v > b ? b : v); }
+
+// ---------- الصدى الفضي: نسخة من صدى الكهف المسكون بإعدادات مستقلة ----------
+static volatile int   g_sil_on = 0;
+static volatile int   g_sil_level = 50;
+enum { SV_RANGE, SV_CAVEAMT, SV_DAMP, SV_MOD, SV_REPAMT, SV_SPEED, SV_FB, SV_SCAT,
+       SV_BOOST, SV_EQLOF, SV_EQHIF, SV_EQLO, SV_EQMID, SV_EQHI, SV_COUNT };
+// نفس القيم الافتراضية ونفس الحدود حق الكهف المسكون
+static volatile int g_sv[SV_COUNT] = { 60, 100, 40, 50, 100, 100, 60, 100, 100, 200, 3500, 100, 100, 100 };
+static const int kSvMin[SV_COUNT] = { 0, 0, 0, 0, 0, 50, 0, 0, 100, 60, 1500, 0, 0, 0 };
+static const int kSvMax[SV_COUNT] = { 100, 100, 100, 100, 100, 300, 100, 100, 400, 800, 9000, 200, 200, 200 };
+void DiscordEcho_SetSilver(int on) { g_sil_on = on ? 1 : 0; }
+void DiscordEcho_SetSilverLevel(int v) { g_sil_level = clampi(v, 0, 100); }
+void DiscordEcho_SetSilverParam(int idx, int v) {
+    if (idx < 0 || idx >= SV_COUNT) return;
+    g_sv[idx] = clampi(v, kSvMin[idx], kSvMax[idx]);
+}
 
 void DiscordEcho_SetLevel(int v)  { g_level = clampi(v, 0, 100); }
 void DiscordEcho_SetEchoBoost(int v) { g_boost = clampi(v, 100, 400); }
@@ -80,21 +94,6 @@ void DiscordEcho_SetPitch(int v)  { g_pitch = clampi(v, -12, 12); }
 void DiscordEcho_SetRobot(int on) { g_robot = on ? 1 : 0; }
 void DiscordEcho_SetVoiceMute(int on) { g_voice_mute = on ? 1 : 0; }
 void DiscordEcho_SetMicMuteFast(int on) { g_mic_mute_fast = on ? 1 : 0; }
-void DiscordEcho_SetSilver(int on) { g_sil_on = on ? 1 : 0; }
-void DiscordEcho_SetSilverLevel(int v) { g_sil_level = clampi(v, 0, 100); }
-
-// إعدادات الصدى الفضي الكاملة (مستقلة عن الكهف)
-enum { SV_RANGE, SV_CAVEAMT, SV_DAMP, SV_MOD, SV_REPAMT, SV_SPEED, SV_FB, SV_SCAT, SV_TAPS, SV_PRE,
-       SV_EQ0, SV_EQ1, SV_EQ2, SV_EQ3, SV_EQ4, SV_EQ5, SV_EQ6, SV_OUT, SV_BOOST, SV_LATE, SV_COUNT };
-// الموازن بالـ dB (من -12 إلى +12، والعادي 0). SV_OUT = مستوى الموازن من 0 إلى -24 dB.
-static volatile int g_sv[SV_COUNT] = { 60, 100, 40, 50, 100, 100, 60, 100, 8, 0,
-                                       0, 0, 0, 0, 0, 0, 0, 0, 100, 0 };
-static const int kSvMin[SV_COUNT] = { 0, 0, 0, 0, 0, 50, 0, 0, 1, 0, -12, -12, -12, -12, -12, -12, -12, -24, 100, 0 };
-static const int kSvMax[SV_COUNT] = { 100, 100, 100, 100, 300, 300, 100, 100, 8, 300, 12, 12, 12, 12, 12, 12, 12, 0, 400, 100 };
-void DiscordEcho_SetSilverParam(int idx, int v) {
-    if (idx < 0 || idx >= SV_COUNT) return;
-    g_sv[idx] = clampi(v, kSvMin[idx], kSvMax[idx]);
-}
 float DiscordEcho_GetPeak(void)   { return g_peak; }
 void DiscordEcho_SetSelfMonitor(int on) { g_selfmon = on ? 1 : 0; }
 void DiscordEcho_SetSelfMonitorVolume(int v) { g_selfmon_vol = clampi(v, 0, 200); }
@@ -126,45 +125,15 @@ typedef struct {
 
 static EchoCtx g_ctx[NCTX];
 static int g_cleared[NCTX];
-#define SIL_SONG MAX_BUFS            // خانة إضافية: الأغنية تمر على الصدى الفضي بحالة مستقلة
-#define NSIL (MAX_BUFS + 1)
-static EchoCtx g_sctx[NSIL];
-static int g_sil_cleared[NSIL];
-#define SPD_LEN 262144
-static float g_spd[NSIL][SPD_LEN];    // تأخير مسبق للصدى الفضي
-static unsigned g_spd_w[NSIL];
-#define SR_LEN 131072
-static float g_sr[NSIL][SR_LEN];      // حلقة التبعثر: تتغذى من خرج صدى الكهف
-static unsigned g_srw[NSIL];
-typedef struct { unsigned dcur, dnext, hold, rs; float xf; } TapHop;
-static TapHop g_th[NSIL][8];          // أزمنة التبعثر تتبدّل عشوائياً
-static float g_senv[NSIL], g_sage[NSIL];
-static float g_seq[NSIL][6];          // حالة موازن الـ7 نطاقات
-
-// طول الذيل بالثواني من شريط "مدى الصدى": من ثانية إلى 45 ثانية (اسمياً)
-static float silver_t60(void) {
-    float t = (float)g_sv[SV_RANGE] / 100.0f;
-    return 1.0f + 44.0f * t * t;
-}
-
-// الإرسال للصدى = الشدة × المضخّم (المضخّم شريط مستقل)
-static float silver_send(void) {
-    return ((float)g_sil_level / 100.0f) * ((float)g_sv[SV_BOOST] / 100.0f);
-}
-
-static void silver_clear(int i) {
-    memset(&g_sctx[i], 0, sizeof(g_sctx[i]));
-    memset(g_spd[i], 0, sizeof(g_spd[i]));
-    g_spd_w[i] = 0;
-    memset(g_sr[i], 0, sizeof(g_sr[i]));
-    g_srw[i] = 0;
-    memset(g_th[i], 0, sizeof(g_th[i]));
-    g_senv[i] = 0.0f; g_sage[i] = 100.0f;
-    memset(g_seq[i], 0, sizeof(g_seq[i]));
-    g_sil_cleared[i] = 1;
-}
+static EchoCtx g_sctx[NCTX];      // حالة الصدى الفضي (مستقلة عن الكهف)
+static int g_sil_cleared[NCTX];
 
 static void clear_ctx(int idx) { memset(&g_ctx[idx], 0, sizeof(g_ctx[idx])); }
+static void clear_sil(int idx) {
+    if (g_sil_cleared[idx]) return;
+    memset(&g_sctx[idx], 0, sizeof(g_sctx[idx]));
+    g_sil_cleared[idx] = 1;
+}
 
 #define PS_WIN 2048
 #define PS_BUF 4096
@@ -188,10 +157,10 @@ static void reset_all_now(void) {
     for (int i = 0; i < NCTX; i++) {
         clear_ctx(i);
         g_cleared[i] = 1;
+        g_sil_cleared[i] = 0;
+        clear_sil(i);
     }
-    silver_clear(SIL_SONG);
     for (int i = 0; i < MAX_BUFS; i++) {
-        silver_clear(i);
         memset(&g_ps[i], 0, sizeof(g_ps[i]));
         g_ps_on[i] = 0;
     }
@@ -354,187 +323,6 @@ static void echo_params(EchoParams *P, float rate, UInt32 chans) {
     P->eq_gh = (float)g_eq_hi / 100.0f;
 }
 
-// صدى فضي (كريتف): محرك مستقل: تكرار عشوائي + كهف + تأخير مسبق + موازن 7 نطاقات
-typedef struct {
-    size_t pre;        // التأخير المسبق بالعينات
-    float fs;          // معدل العينات × القنوات
-    int ch;
-    float eq_a[6];     // معاملات فواصل النطاقات
-    float eq_g[7];     // كسب كل نطاق
-    float outg;        // مستوى الموازن
-} SilverX;
-
-static float echo_run(EchoCtx *c, float y, const EchoParams *P);
-
-static void silver_params(EchoParams *P, SilverX *X, float rate, UInt32 chans) {
-    memset(P, 0, sizeof(*P));
-    float ch = (float)chans, rs = rate / 44100.0f;
-    float r = (float)g_sv[SV_RANGE] / 100.0f;
-    P->kind = 0;
-    P->rep = g_sv[SV_REPAMT] > 0;
-    P->cave = g_sv[SV_CAVEAMT] > 0;
-    P->wet_gain = 1.0f;   // الخرج ثابت: الشدة تتحكم بالإرسال فقط، فالذيل ما يتغير
-
-    float size = 1.4f + 2.4f * r;
-    P->cave_wet = 3.0f * (float)g_sv[SV_CAVEAMT] / 100.0f;   // نفس مستوى صدى الكهف
-    P->damp = 0.05f + 0.0085f * (float)g_sv[SV_DAMP];
-    for (int c = 0; c < RV_COMBS; c++) {
-        int L = (int)((float)kCombBase[c] * rs * size) * (int)chans;
-        if (L < 8) L = 8;
-        if (L > RV_COMB_MAX - 160) L = RV_COMB_MAX - 160;
-        P->clen[c] = L;
-    }
-    float mean = 0.0f;
-    for (int c = 0; c < RV_COMBS; c++) mean += (float)P->clen[c] / (float)RV_COMBS;
-    (void)mean;
-    float fbc = 0.84f + 0.152f * powf(r, 0.6f);   // نفس صدى الكهف المسكون بالضبط
-    if (fbc > 0.994f) fbc = 0.994f;
-    P->cave_fb = fbc;
-    // فوق المدى الافتراضي (60) نخفف دخل الكهف عشان ما يتراكم الذيل الطويل ويصير ضجيج/صفير،
-    // وتحت أو عند 60 الصوت نفسه بدون أي تغيير.
-    {
-        float fb0 = 0.84f + 0.152f * powf(0.6f, 0.6f);
-        float nrm = sqrtf((1.0f - fbc * fbc) / (1.0f - fb0 * fb0));
-        if (nrm > 1.0f) nrm = 1.0f;
-        if (nrm < 0.2f) nrm = 0.2f;
-        P->cave_wet *= nrm;
-    }
-    for (int a = 0; a < RV_APS; a++) {
-        int L = (int)((float)kApBase[a] * rs) * (int)chans;
-        P->alen[a] = L < 1 ? 1 : (L >= RV_AP_MAX ? RV_AP_MAX - 1 : L);
-    }
-    P->mod_depth = (float)g_sv[SV_MOD] / 100.0f * 24.0f * ch * (1.0f + (r > 0.6f ? (r - 0.6f) / 0.4f : 0.0f));
-    for (int c = 0; c < RV_COMBS; c++) {
-        float hz = 0.35f + 0.17f * (float)c;
-        P->lfo_inc[c] = 6.2831853f * hz / (rate * ch);
-    }
-    // نفس صدى الكهف + Multi-Tap حق خانة الصدى: نفس الخطوط ونفس الارتداد
-    static const float kTapT[8] = {0.020f, 0.062f, 0.0925f, 0.1305f, 0.160f, 0.178f, 0.3044f, 0.3715f};
-    static const float kTapG[8] = {0.55f, 0.50f, 0.50f, 0.70f, 0.60f, 0.50f, 0.55f, 0.45f};
-    float sc = (float)g_sv[SV_SCAT] / 100.0f;
-    float tscale = ((float)g_sv[SV_SPEED] / 100.0f) * (0.8f + 0.8f * r);
-    int ntap = g_sv[SV_TAPS];
-    for (int k = 0; k < 8; k++) {
-        float reg = 0.0465f * (float)(k + 1);
-        float t = (kTapT[k] * sc + reg * (1.0f - sc)) * tscale;
-        size_t d = (size_t)(t * rate) * chans;
-        if (d < 1) d = 1;
-        if (d >= LINE_LEN) d = LINE_LEN - 1;
-        P->tapD[k] = d;
-        P->tapG[k] = k < ntap ? kTapG[k] : 0.0f;
-    }
-    float tf = (float)g_sv[SV_FB] / 100.0f;
-    float fbk = 0.25f + 0.70f * tf + 0.03f * r;
-    if (fbk > 0.98f) fbk = 0.98f;
-    {   // التكرارات تمشي مع طول الذيل: ارتداد الـ Multi-Tap يخفت بنفس سرعة الكهف فتدوم لين النهاية
-        float lmean = 0.0f;
-        for (int c = 0; c < RV_COMBS; c++) lmean += (float)P->clen[c] / (rate * ch) / (float)RV_COMBS;
-        float t60c = 3.0f * lmean / -log10f(fbc);
-        float dloop = (0.38f * 0.160f + 0.33f * 0.3044f + 0.29f * 0.3715f) * tscale;
-        float need = powf(10.0f, -3.0f * dloop / t60c);
-        if (need > 0.975f) need = 0.975f;
-        if (need > fbk) fbk = need;
-    }
-    P->fbk = fbk;
-    P->rep_gain = 1.2f * 0.45f * (float)g_sv[SV_REPAMT] / 100.0f;
-    P->eq_a1 = P->eq_a2 = 0.1f;
-    P->eq_gl = P->eq_gm = P->eq_gh = 1.0f;
-
-    X->fs = rate * ch;
-    X->ch = (int)chans;
-    X->pre = (size_t)((float)g_sv[SV_PRE] * 0.001f * rate) * chans;
-    if (X->pre > SPD_LEN - 1) X->pre = SPD_LEN - 1;
-    static const float kEdge[6] = { 177.0f, 354.0f, 707.0f, 1414.0f, 2828.0f, 5657.0f };
-    float fs = rate * ch;
-    for (int i = 0; i < 6; i++) {
-        float f = kEdge[i];
-        if (f > fs * 0.45f) f = fs * 0.45f;
-        X->eq_a[i] = 1.0f - expf(-6.2831853f * f / fs);
-    }
-    for (int i = 0; i < 7; i++) X->eq_g[i] = powf(10.0f, (float)g_sv[SV_EQ0 + i] / 20.0f);
-    X->outg = powf(10.0f, (float)g_sv[SV_OUT] / 20.0f);
-}
-
-static float silver_run(int idx, float in, const EchoParams *P, const SilverX *X) {
-    EchoCtx *c = &g_sctx[idx];
-    // تأخير مسبق
-    unsigned w = g_spd_w[idx];
-    g_spd[idx][w & (SPD_LEN - 1)] = in;
-    float y = X->pre ? g_spd[idx][(w - (unsigned)X->pre) & (SPD_LEN - 1)] : in;
-    g_spd_w[idx] = w + 1;
-
-    // نفس محرك صدى الكهف (خطوط Multi-Tap + ارتداد + كهف)
-    float wet = echo_run(c, y, P);
-
-    // تبعثر يزداد مع الوقت: كل ما طال الذيل تتوالد تكرارات أكثر وأكثر عشوائية
-    if (g_sv[SV_LATE] > 0) {
-        static const float kS[8] = {0.045f, 0.083f, 0.131f, 0.190f, 0.270f, 0.370f, 0.500f, 0.660f};
-        float rate = X->fs / (float)X->ch;
-        float sc2 = (float)g_sv[SV_SCAT] / 100.0f;
-        float a = in < 0 ? -in : in;
-        float *env = &g_senv[idx], *age = &g_sage[idx];
-        if (a > *env) *env = a; else *env += (a - *env) * (1.0f / (0.3f * X->fs));
-        if (*env > 0.004f) *age = 0.0f; else *age += 1.0f / X->fs;
-        float t60 = silver_t60();
-        float ramp = *age / (0.5f * t60);
-        if (ramp > 1.0f) ramp = 1.0f;
-        float lateAmt = (float)g_sv[SV_LATE] / 100.0f;
-        float amount = lateAmt * (0.25f + 0.75f * ramp);   // يزيد مع طول الذيل (اختياري، الافتراضي صفر)
-        float speed = (float)g_sv[SV_SPEED] / 100.0f;
-        unsigned sw = g_srw[idx], chn = (unsigned)X->ch;
-        float sout = 0.0f, wsum = 0.0f;
-        for (int k = 0; k < 8; k++) {
-            unsigned db = (unsigned)(kS[k] * speed * rate) * chn;
-            if (db >= SR_LEN / 2) db = (SR_LEN / 2 - chn) / chn * chn;
-            if (db < chn) db = chn;
-            TapHop *h = &g_th[idx][k];
-            if (h->rs == 0) h->rs = 2463534242u + 7919u * (unsigned)(idx * 8 + k + 1);
-            if (h->dcur == 0) h->dcur = h->dnext = db;
-            if (sc2 < 0.001f) { h->dcur = h->dnext = db; h->xf = 0.0f; h->hold = 0; }
-            else {
-                if (h->xf > 0.0f) {
-                    h->xf += 1.0f / (0.03f * X->fs);
-                    if (h->xf >= 1.0f) { h->dcur = h->dnext; h->xf = 0.0f; }
-                } else if (h->hold == 0) {
-                    h->rs ^= h->rs << 13; h->rs ^= h->rs >> 17; h->rs ^= h->rs << 5;
-                    float u1 = (float)(h->rs & 0xFFFF) / 65535.0f;
-                    h->rs ^= h->rs << 13; h->rs ^= h->rs >> 17; h->rs ^= h->rs << 5;
-                    float u2 = (float)(h->rs & 0xFFFF) / 65535.0f;
-                    float dn = (float)db * (1.0f + 0.85f * sc2 * (2.0f * u1 - 1.0f));
-                    unsigned dd = ((unsigned)dn / chn) * chn;
-                    if (dd < chn) dd = chn;
-                    if (dd >= SR_LEN / 2) dd = (SR_LEN / 2 - chn) / chn * chn;
-                    h->dnext = dd; h->xf = 1e-6f;
-                    h->hold = (unsigned)((0.15f + 0.45f * u2) * X->fs);
-                }
-                if (h->hold) h->hold--;
-            }
-            float xf = h->xf;
-            float v0 = g_sr[idx][(sw - h->dcur) & (SR_LEN - 1)];
-            float v1 = xf > 0.0f ? g_sr[idx][(sw - h->dnext) & (SR_LEN - 1)] : 0.0f;
-            float wk = 1.0f / (1.0f + 0.15f * (float)k);
-            sout += wk * ((1.0f - xf) * v0 + xf * v1);
-            wsum += wk;
-        }
-        sout /= wsum;
-        g_sr[idx][sw & (SR_LEN - 1)] = wet + 0.45f * sc2 * sout;   // ارتداد: تتوالد التكرارات وتزيد كثافتها
-        g_srw[idx] = sw + 1;
-        float lvl = (float)g_sv[SV_REPAMT] / 100.0f;
-        if (lvl > 1.5f) lvl = 1.5f;
-        wet += sout * amount * 1.6f * lvl;
-    }
-
-    float *st = g_seq[idx], lp[6], out = 0.0f, prev = 0.0f;
-    for (int i = 0; i < 6; i++) {
-        st[i] += X->eq_a[i] * (wet - st[i]);
-        lp[i] = st[i];
-        out += (lp[i] - prev) * X->eq_g[i];
-        prev = lp[i];
-    }
-    out += (wet - prev) * X->eq_g[6];
-    return out * X->outg;
-}
-
 static float echo_run(EchoCtx *c, float y, const EchoParams *P) {
     float wet = 0.0f;
     if (P->kind == 0) {
@@ -574,6 +362,75 @@ static float echo_run(EchoCtx *c, float y, const EchoParams *P) {
     c->eq_lp2 += P->eq_a2 * (wet - c->eq_lp2);
     float lo = c->eq_lo, lp2 = c->eq_lp2;
     return lo * P->eq_gl + (lp2 - lo) * P->eq_gm + (wet - lp2) * P->eq_gh;
+}
+
+static int silver_enabled(void) { return g_sil_on && g_sil_level > 0; }
+
+// نسخة طبق الأصل من إعدادات «كهف مسكون»، والتشغيل نفسه عن طريق echo_run
+static void silver_params(EchoParams *P, float rate, UInt32 chans) {
+    memset(P, 0, sizeof(*P));
+    int lvl = g_sil_level;
+    float r = (float)g_sv[SV_RANGE] / 100.0f;
+    float ch = (float)chans;
+    float rs = rate / 44100.0f;
+
+    P->rep = 1;
+    P->cave = 1;
+    P->wet_gain = ((float)lvl / 100.0f) * ((float)g_sv[SV_BOOST] / 100.0f);
+
+    float size = 1.4f + 2.4f * r;
+    float fb = 0.84f + 0.152f * powf(r, 0.6f);
+    float cwet = 3.0f * (float)g_sv[SV_CAVEAMT] / 100.0f;
+    P->kind = 0;
+    if (fb > 0.994f) fb = 0.994f;
+    P->cave_fb = fb;
+    P->cave_wet = cwet;
+
+    float dampc = 0.05f + 0.0085f * (float)g_sv[SV_DAMP];
+    P->damp = dampc;
+    for (int c = 0; c < RV_COMBS; c++) {
+        int L = (int)((float)kCombBase[c] * rs * size) * (int)chans;
+        if (L < 8) L = 8;
+        if (L > RV_COMB_MAX - 160) L = RV_COMB_MAX - 160;
+        P->clen[c] = L;
+    }
+    for (int a = 0; a < RV_APS; a++) {
+        int L = (int)((float)kApBase[a] * rs) * (int)chans;
+        P->alen[a] = L < 1 ? 1 : (L >= RV_AP_MAX ? RV_AP_MAX - 1 : L);
+    }
+    P->mod_depth = (float)g_sv[SV_MOD] / 100.0f * 24.0f * ch;
+    for (int c = 0; c < RV_COMBS; c++) {
+        float hz = 0.35f + 0.17f * (float)c;
+        P->lfo_inc[c] = 6.2831853f * hz / (rate * ch);
+    }
+
+    static const float kTapT[8] = {0.020f, 0.062f, 0.0925f, 0.1305f, 0.160f, 0.178f, 0.3044f, 0.3715f};
+    static const float kTapG[8] = {0.55f, 0.50f, 0.50f, 0.70f, 0.60f, 0.50f, 0.55f, 0.45f};
+    float sc = (float)g_sv[SV_SCAT] / 100.0f;
+    float tscale = ((float)g_sv[SV_SPEED] / 100.0f) * (0.8f + 0.8f * r);
+    for (int k = 0; k < 8; k++) {
+        float reg = 0.0465f * (float)(k + 1);
+        float t = (kTapT[k] * sc + reg * (1.0f - sc)) * tscale;
+        size_t d = (size_t)(t * rate) * chans;
+        if (d < 1) d = 1;
+        if (d >= LINE_LEN) d = LINE_LEN - 1;
+        P->tapD[k] = d;
+        P->tapG[k] = kTapG[k];
+    }
+    float tf = (float)g_sv[SV_FB] / 100.0f;
+    float fbk = 0.25f + 0.70f * tf + 0.03f * r;
+    if (fbk > 0.98f) fbk = 0.98f;
+    P->fbk = fbk;
+    P->rep_gain = 1.2f * 0.45f * (float)g_sv[SV_REPAMT] / 100.0f;
+
+    float fs = rate * ch;
+    float flo = (float)g_sv[SV_EQLOF], fhi = (float)g_sv[SV_EQHIF];
+    if (fhi < flo * 1.5f) fhi = flo * 1.5f;
+    P->eq_a1 = 1.0f - expf(-6.2831853f * flo / fs);
+    P->eq_a2 = 1.0f - expf(-6.2831853f * fhi / fs);
+    P->eq_gl = (float)g_sv[SV_EQLO] / 100.0f;
+    P->eq_gm = (float)g_sv[SV_EQMID] / 100.0f;
+    P->eq_gh = (float)g_sv[SV_EQHI] / 100.0f;
 }
 
 static float ps_tap(const PitchShifter *ps, float d) {
@@ -810,9 +667,6 @@ static int echo_enabled(void) {
 static void process_buffer(int idx, AudioBuffer *ab, const float *mus, UInt32 mus_frames, float *voice) {
     // كتم المايك يسكت صوتي أنا وصداه فقط، والأغنية تكمل
     int mic_off = g_mic_mute_fast;
-    int sil_on = !mic_off && g_sil_on;
-    if (!sil_on && !g_sil_cleared[idx]) silver_clear(idx);
-    if (sil_on) g_sil_cleared[idx] = 0;
 
     int is_float = (g_fmt.mFormatFlags & kAudioFormatFlagIsFloat) != 0;
     UInt32 bits = g_fmt.mBitsPerChannel;
@@ -829,10 +683,11 @@ static void process_buffer(int idx, AudioBuffer *ab, const float *mus, UInt32 mu
     int semis = g_pitch;
 
     int echo_on = !mic_off && echo_enabled();
+    int sil_on = !mic_off && silver_enabled();
     int ps_on = !mic_off && (semis != 0) && chans == 1;
     int robot_on = !mic_off && g_robot && chans == 1;
     int mute = mic_off || (g_voice_mute && (mus != NULL || g_mplaying));
-    int changed = sil_on || echo_on || ps_on || robot_on || gn != 100 || mus != NULL || mute;
+    int changed = echo_on || sil_on || ps_on || robot_on || gn != 100 || mus != NULL || mute;
 
     if (!changed) {
         float pk = 0.0f;
@@ -845,6 +700,7 @@ static void process_buffer(int idx, AudioBuffer *ab, const float *mus, UInt32 mu
         }
         update_peak(pk);
         if (!g_cleared[idx]) { clear_ctx(idx); g_cleared[idx] = 1; }
+        clear_sil(idx);
         g_ps_on[idx] = 0;
         return;
     }
@@ -854,6 +710,8 @@ static void process_buffer(int idx, AudioBuffer *ab, const float *mus, UInt32 mu
     } else {
         g_cleared[idx] = 0;
     }
+    if (!sil_on) clear_sil(idx);
+    else g_sil_cleared[idx] = 0;
 
     PitchShifter *ps = &g_ps[idx];
     if (ps_on) {
@@ -872,16 +730,9 @@ static void process_buffer(int idx, AudioBuffer *ab, const float *mus, UInt32 mu
     EchoParams P;
     if (echo_on) echo_params(&P, rate, chans);
     EchoCtx *ctx = &g_ctx[idx];
-
-    // الشدة تحدد كمية الإرسال، والمضخّم شريط مستقل يضرب الإرسال.
-    // الخرج ثابت، فلو نزلت الشدة يبقى الذيل الموجود يتكرر بنفس صوته ويخبو طبيعي.
-    EchoParams SP;
-    SilverX SX;
-    float sil_send = 0.0f;
-    if (sil_on) {
-        silver_params(&SP, &SX, rate, chans);
-        sil_send = silver_send();
-    }
+    EchoParams SV;
+    if (sil_on) silver_params(&SV, rate, chans);
+    EchoCtx *sctx = &g_sctx[idx];
 
     float pk = 0.0f;
     UInt32 ch = 0;
@@ -899,8 +750,9 @@ static void process_buffer(int idx, AudioBuffer *ab, const float *mus, UInt32 mu
             if (g_robot_phase > 6.2831853f) g_robot_phase -= 6.2831853f;
         }
 
-        if (echo_on) y = y + echo_run(ctx, y, &P) * P.wet_gain;
-        if (sil_on) y = y + silver_run(idx, y * sil_send, &SP, &SX);
+        float dry = y;
+        if (echo_on) y += echo_run(ctx, dry, &P) * P.wet_gain;
+        if (sil_on)  y += echo_run(sctx, dry, &SV) * SV.wet_gain;
 
         y = soft_limit(y * gain);
         if (voice && ch == 0 && fi < mus_frames) voice[fi] = y;
@@ -952,37 +804,35 @@ static OSStatus my_render(AudioUnit unit, AudioUnitRenderActionFlags *flags,
     int have_song = 0;
     if (frames <= MUSIC_TMP) {
         int s_echo = echo_enabled() && g_song_echo;
-        int sil_song = g_sil_on && g_song_echo;       // الأغنية تمر على الصدى الفضي
-        if (!sil_song && !g_sil_cleared[SIL_SONG]) silver_clear(SIL_SONG);
-        if (mus_on) g_stail = (sil_song ? silver_t60() : 8.0f) * rate;
-        if (!s_echo && !sil_song) g_stail = mus_on ? g_stail : 0.0f;
+        int s_sil = silver_enabled() && g_song_echo;
+        if (!s_sil) clear_sil(SONG_CTX);
+        if (mus_on) g_stail = (s_sil ? 40.0f : 8.0f) * rate;
+        if (!s_echo && !s_sil) g_stail = mus_on ? g_stail : 0.0f;
         if (mus_on || g_stail > 0.0f) {
-            if (s_echo) {
-                EchoParams SP;
-                echo_params(&SP, rate, 1);
+            if (s_echo || s_sil) {
+                EchoParams SP, SS;
                 EchoCtx *sc = &g_ctx[SONG_CTX];
-                g_song_cleared = 0;
+                EchoCtx *ss = &g_sctx[SONG_CTX];
+                if (s_echo) { echo_params(&SP, rate, 1); g_song_cleared = 0; }
+                if (s_sil)  { silver_params(&SS, rate, 1); g_sil_cleared[SONG_CTX] = 0; }
                 for (UInt32 i = 0; i < frames; i++) {
-                    float s = mus_on ? g_mtmp[i] : 0.0f;
-                    g_sout[i] = soft_limit(s + echo_run(sc, s, &SP) * SP.wet_gain);
+                    float m = mus_on ? g_mtmp[i] : 0.0f;
+                    float o = m;
+                    if (s_echo) o += echo_run(sc, m, &SP) * SP.wet_gain;
+                    if (s_sil)  o += echo_run(ss, m, &SS) * SS.wet_gain;
+                    g_sout[i] = soft_limit(o);
                 }
             } else {
                 for (UInt32 i = 0; i < frames; i++) g_sout[i] = mus_on ? g_mtmp[i] : 0.0f;
             }
-            if (sil_song) {
-                EchoParams SSP;
-                SilverX SSX;
-                silver_params(&SSP, &SSX, rate, 1);
-                float send = silver_send();
-                g_sil_cleared[SIL_SONG] = 0;
-                for (UInt32 i = 0; i < frames; i++)
-                    g_sout[i] = soft_limit(g_sout[i] + silver_run(SIL_SONG, g_sout[i] * send, &SSP, &SSX));
-            }
             if (!mus_on) g_stail -= (float)frames;
             have_song = 1;
-        } else if (!g_song_cleared) {
-            clear_ctx(SONG_CTX);
-            g_song_cleared = 1;
+        } else {
+            if (!g_song_cleared) {
+                clear_ctx(SONG_CTX);
+                g_song_cleared = 1;
+            }
+            clear_sil(SONG_CTX);
         }
     }
 
