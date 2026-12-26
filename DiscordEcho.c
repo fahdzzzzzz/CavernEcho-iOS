@@ -432,7 +432,7 @@ static void silver_params(EchoParams *P, SilverX *X, float rate, UInt32 chans) {
         float t60c = 3.0f * lmean / -log10f(fbc);
         float dloop = (0.38f * 0.160f + 0.33f * 0.3044f + 0.29f * 0.3715f) * tscale;
         float need = powf(10.0f, -3.0f * dloop / t60c);
-        if (need > 0.90f) need = 0.90f;
+        if (need > 0.975f) need = 0.975f;
         if (need > fbk) fbk = need;
     }
     P->fbk = fbk;
