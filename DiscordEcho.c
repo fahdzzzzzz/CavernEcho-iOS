@@ -390,11 +390,20 @@ static void silver_params(EchoParams *P, SilverX *X, float rate, UInt32 chans) {
     float fbc = 0.84f + 0.152f * powf(r, 0.6f);   // نفس صدى الكهف المسكون بالضبط
     if (fbc > 0.994f) fbc = 0.994f;
     P->cave_fb = fbc;
+    // فوق المدى الافتراضي (60) نخفف دخل الكهف عشان ما يتراكم الذيل الطويل ويصير ضجيج/صفير،
+    // وتحت أو عند 60 الصوت نفسه بدون أي تغيير.
+    {
+        float fb0 = 0.84f + 0.152f * powf(0.6f, 0.6f);
+        float nrm = sqrtf((1.0f - fbc * fbc) / (1.0f - fb0 * fb0));
+        if (nrm > 1.0f) nrm = 1.0f;
+        if (nrm < 0.2f) nrm = 0.2f;
+        P->cave_wet *= nrm;
+    }
     for (int a = 0; a < RV_APS; a++) {
         int L = (int)((float)kApBase[a] * rs) * (int)chans;
         P->alen[a] = L < 1 ? 1 : (L >= RV_AP_MAX ? RV_AP_MAX - 1 : L);
     }
-    P->mod_depth = (float)g_sv[SV_MOD] / 100.0f * 24.0f * ch;
+    P->mod_depth = (float)g_sv[SV_MOD] / 100.0f * 24.0f * ch * (1.0f + (r > 0.6f ? (r - 0.6f) / 0.4f : 0.0f));
     for (int c = 0; c < RV_COMBS; c++) {
         float hz = 0.35f + 0.17f * (float)c;
         P->lfo_inc[c] = 6.2831853f * hz / (rate * ch);
@@ -417,6 +426,15 @@ static void silver_params(EchoParams *P, SilverX *X, float rate, UInt32 chans) {
     float tf = (float)g_sv[SV_FB] / 100.0f;
     float fbk = 0.25f + 0.70f * tf + 0.03f * r;
     if (fbk > 0.98f) fbk = 0.98f;
+    {   // التكرارات تمشي مع طول الذيل: ارتداد الـ Multi-Tap يخفت بنفس سرعة الكهف فتدوم لين النهاية
+        float lmean = 0.0f;
+        for (int c = 0; c < RV_COMBS; c++) lmean += (float)P->clen[c] / (rate * ch) / (float)RV_COMBS;
+        float t60c = 3.0f * lmean / -log10f(fbc);
+        float dloop = (0.38f * 0.160f + 0.33f * 0.3044f + 0.29f * 0.3715f) * tscale;
+        float need = powf(10.0f, -3.0f * dloop / t60c);
+        if (need > 0.90f) need = 0.90f;
+        if (need > fbk) fbk = need;
+    }
     P->fbk = fbk;
     P->rep_gain = 1.2f * 0.45f * (float)g_sv[SV_REPAMT] / 100.0f;
     P->eq_a1 = P->eq_a2 = 0.1f;
